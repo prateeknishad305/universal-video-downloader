@@ -168,6 +168,37 @@ body {
 .hint { margin: 12px 2px 0; font-size: 12.5px; color: var(--muted); }
 .hint.error { color: var(--danger); }
 
+/* ----------------------------- source picker ---------------------------- */
+.source-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 9px;
+  margin-top: 14px;
+}
+.source-label {
+  font-size: 11.5px; font-weight: 600; letter-spacing: .07em; text-transform: uppercase;
+  color: var(--muted); margin-right: 2px;
+}
+.source-chip {
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 7px 13px 7px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: rgba(255, 255, 255, 0.045);
+  color: var(--text);
+  font-family: inherit; font-size: 13px; font-weight: 550;
+  cursor: pointer;
+  transition: transform .1s, background .14s, border-color .14s, box-shadow .14s;
+}
+.source-chip:hover {
+  transform: translateY(-1px);
+  background: rgba(255, 255, 255, 0.09);
+  border-color: rgba(109, 94, 252, 0.5);
+  box-shadow: 0 6px 18px rgba(109, 94, 252, 0.22);
+}
+.source-chip:active { transform: translateY(0); }
+.source-chip .source-emoji { font-size: 15px; line-height: 1; }
+.source-chip .source-name { font-weight: 600; }
+.source-chip small { color: var(--muted); font-size: 11px; font-weight: 450; }
+
 /* ------------------------------- buttons ------------------------------- */
 .primary-btn, .ghost-btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;
@@ -207,7 +238,7 @@ body {
   border: 2px solid rgba(255, 255, 255, 0.35);
   border-top-color: #fff;
   border-radius: 50%;
-  animation: spin .7s linear infinite;
+  animation: spin .45s linear infinite;
 }
 .loading .spinner { display: inline-block; }
 .loading .btn-label { opacity: .8; }
@@ -265,6 +296,30 @@ body {
 }
 .control select:focus, .control input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .control select { cursor: pointer; }
+.control-grow { flex: 1 1 320px; }
+.chip-group { display: flex; flex-direction: column; gap: 6px; }
+.chip-group-label { font-size: 11px; color: var(--muted); letter-spacing: .04em; }
+.chip-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.quality-chip {
+  display: inline-flex; flex-direction: column; align-items: flex-start; gap: 2px;
+  min-width: 108px;
+  padding: 7px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: rgba(0, 0, 0, 0.32);
+  color: var(--text);
+  font-family: inherit; font-size: 13px; font-weight: 570;
+  cursor: pointer;
+  transition: transform .1s, border-color .13s, background .13s, box-shadow .13s;
+}
+.quality-chip:hover { transform: translateY(-1px); border-color: rgba(109, 94, 252, 0.55); background: rgba(109, 94, 252, 0.12); }
+.quality-chip.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 2px rgba(109, 94, 252, 0.28);
+}
+.quality-chip .chip-title { line-height: 1.25; }
+.quality-chip .chip-size { font-size: 11px; color: var(--muted); font-weight: 450; }
 .check { display: inline-flex; align-items: center; gap: 8px; font-size: 13.5px; color: var(--muted); cursor: pointer; padding-bottom: 9px; }
 .check input { width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; }
 
@@ -312,9 +367,9 @@ body {
   border-radius: 13px;
   background: rgba(255, 255, 255, 0.026);
   padding: 12px 13px;
-  animation: rise .28s ease both;
+  animation: rise .16s ease both;
 }
-@keyframes rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@keyframes rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 
 .job-head { display: flex; gap: 10px; align-items: flex-start; }
 .job-thumb { width: 62px; aspect-ratio: 16/9; border-radius: 8px; object-fit: cover; background: #0c0e14; flex-shrink: 0; }
@@ -325,11 +380,38 @@ body {
 .job-actions .ghost-btn { height: 27px; width: 27px; padding: 0; border-radius: 8px; }
 .job-actions .ghost-btn svg { width: 13px; height: 13px; }
 
-.progress-track { height: 5px; border-radius: 999px; background: rgba(255, 255, 255, 0.08); margin-top: 11px; overflow: hidden; }
-.progress-bar { height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--accent), var(--accent-2)); transition: width .35s ease; }
+.progress-track { height: 5px; border-radius: 999px; background: rgba(255, 255, 255, 0.08); margin-top: 11px; overflow: hidden; position: relative; }
+.progress-bar { height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--accent), var(--accent-2)); transition: width .12s linear; }
 .job.completed .progress-bar { background: linear-gradient(90deg, #34d399, #22d3ee); }
 .job.error .progress-bar { background: linear-gradient(90deg, #f87171, #fb923c); }
 .job.cancelled .progress-bar { background: #6b7280; }
+
+/* While the size is unknown the bar sweeps instead of sitting still. */
+.job.indeterminate .progress-bar {
+  width: 42% !important;
+  animation: sweep 1.1s cubic-bezier(.45, 0, .55, 1) infinite;
+}
+@keyframes sweep {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(260%); }
+}
+
+/* A soft pulse marks a job that is still working. */
+.job-pulse {
+  position: absolute;
+  inset: 0;
+  border-radius: 13px;
+  pointer-events: none;
+  opacity: 0;
+  box-shadow: 0 0 0 1px rgba(109, 94, 252, 0.35);
+  animation: pulse 1.4s ease-out infinite;
+}
+.job { position: relative; }
+@keyframes pulse {
+  0% { opacity: .55; transform: scale(.995); }
+  70% { opacity: 0; transform: scale(1.008); }
+  100% { opacity: 0; transform: scale(1.008); }
+}
 
 .job-stats { display: flex; justify-content: space-between; gap: 10px; font-size: 11.5px; color: var(--muted); margin-top: 6px; font-variant-numeric: tabular-nums; }
 .job-error { margin-top: 8px; font-size: 12px; color: #fca5a5; word-break: break-word; }
@@ -400,6 +482,33 @@ body {
   color: var(--muted);
 }
 
+/* ---------------------------- raretoon catalogue ---------------------------- */
+.catalogue-list {
+  overflow-y: auto;
+  padding: 0 20px 20px;
+  display: flex; flex-direction: column; gap: 8px;
+}
+.catalogue-note { color: var(--muted); font-size: 13px; margin: 6px 0; }
+.catalogue-note.error { color: var(--danger); }
+.cat-item {
+  display: flex; align-items: center; gap: 12px;
+  width: 100%;
+  padding: 9px 11px;
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.028);
+  color: var(--text);
+  font-family: inherit; font-size: 13.5px; text-align: left;
+  cursor: pointer;
+  transition: transform .1s, background .13s, border-color .13s;
+}
+.cat-item:hover { transform: translateX(2px); background: rgba(109, 94, 252, 0.1); border-color: rgba(109, 94, 252, 0.45); }
+.cat-thumb { width: 84px; aspect-ratio: 16/9; border-radius: 8px; object-fit: cover; background: #0c0e14; flex-shrink: 0; }
+.cat-info { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1 1 auto; }
+.cat-title { font-weight: 570; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cat-sub { font-size: 12px; color: var(--muted); }
+.cat-go { font-size: 16px; flex-shrink: 0; }
+
 /* ------------------------------- toasts ------------------------------- */
 .toasts { position: fixed; right: 20px; bottom: 20px; z-index: 60; display: flex; flex-direction: column; gap: 9px; max-width: min(400px, calc(100vw - 40px)); }
 .toast {
@@ -416,9 +525,8 @@ body {
 .toast.ok { border-color: rgba(52, 211, 153, 0.4); }
 .toast.error { border-color: rgba(248, 113, 113, 0.45); }
 .toast.info { border-color: rgba(109, 94, 252, 0.45); }
-.toast .toast-dot { width: 7px; height: 7px; border-radius: 50%; margin-top: 6px; flex-shrink: 0; background: var(--accent); }
-.toast.ok .toast-dot { background: var(--ok); }
-.toast.error .toast-dot { background: var(--danger); }
+.toast.warn { border-color: rgba(251, 191, 36, 0.45); }
+.toast .toast-icon { font-size: 15px; line-height: 1.25; flex-shrink: 0; }
 
 /* ------------------------------- scrollbars ------------------------------- */
 ::-webkit-scrollbar { width: 9px; height: 9px; }

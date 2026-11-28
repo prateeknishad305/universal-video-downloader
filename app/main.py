@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import mimetypes
@@ -14,7 +15,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import config, ytdlp_client
@@ -164,6 +165,29 @@ async def sites() -> Dict[str, Any]:
     """List every site plugin the installed yt-dlp supports."""
     names = await asyncio.to_thread(ytdlp_client.supported_extractors)
     return {"count": len(names), "sites": names}
+
+
+@app.get("/api/catalogue/search")
+async def catalogue_search(site: str = "raretoon", q: str = "", page: int = 1) -> Dict[str, Any]:
+    """Search one of the native catalogues.
+
+    ``site=raretoon`` searches the Rare Toons India catalogue, the one behind
+    rareanimes.foo.
+    """
+    key = (site or "").strip().lower()
+    if key not in {"raretoon", "raretoons", "raretoonsindia", "rareanimes"}:
+        raise HTTPException(status_code=400, detail=f"Unknown catalogue '{site}'.")
+    if not q.strip():
+        return {"site": "raretoon", "query": "", "page": page, "count": 0, "results": []}
+
+    from .sources import raretoon
+
+    try:
+        payload = await asyncio.to_thread(raretoon.search, q, page=page)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    payload["site"] = "raretoon"
+    return payload
 
 
 @app.post("/api/analyze")
@@ -340,4 +364,41 @@ async def download_file(job_id: str):
 # static site
 # --------------------------------------------------------------------------- #
 
-app.mount("/", StaticFiles(directory=str(config.STATIC_DIR), html=True), name="static")
+
+def _asset_stamp(name: str) -> str:
+    """Short hash of a static file, used to break the browser cache."""
+    try:
+        data = (config.STATIC_DIR / name).read_bytes()
+    except OSError:
+        return "0"
+    return hashlib.sha1(data).hexdigest()[:8]
+
+
+@app.get("/", include_in_schema=False)
+async def index() -> HTMLResponse:
+    """The single page app.
+
+    The asset names carry a hash of their content, so a browser never keeps
+    an old app.js after an update.
+    """
+    page = (config.STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    page = page.replace("/styles.css", f"/styles.css?v={_asset_stamp('styles.css')}")
+    page = page.replace("/app.js", f"/app.js?v={_asset_stamp('app.js')}")
+    return HTMLResponse(page, headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
+
+
+class _FreshStatic(StaticFiles):
+    """Static files that are never cached by the browser.
+
+    The front end is replaced with every deployment, so a stale app.js would
+    keep calling routes that no longer exist.
+    """
+
+    def file_response(self, *args: Any, **kwargs: Any) -> Response:
+        response = super().file_response(*args, **kwargs)
+        response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+        response.headers["Pragma"] = "no-cache"
+        return response
+
+
+app.mount("/", _FreshStatic(directory=str(config.STATIC_DIR), html=True), name="static")

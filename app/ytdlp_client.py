@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import config
-from .sources import multimovies, toonworld
+from .sources import multimovies, raretoon, toonworld
 
 __all__ = [
     "CancelledError",
@@ -382,7 +382,7 @@ def analyze(url: str) -> Dict[str, Any]:
     video) or an ``entries`` list (playlist / album / channel).
     """
     url = url.strip()
-    for source in (toonworld, multimovies):
+    for source in (toonworld, multimovies, raretoon):
         if source.matches(url):
             try:
                 return source.probe(url)
@@ -487,6 +487,17 @@ def download_media(
         )
     if selector.startswith("multimovies:"):
         return _download_multimovies(
+            url,
+            selector.split(":", 1)[1],
+            outtmpl=outtmpl,
+            mode=mode,
+            subtitles=subtitles,
+            on_progress=on_progress,
+            on_log=on_log,
+            should_cancel=should_cancel,
+        )
+    if selector.startswith("raretoon:"):
+        return _download_raretoon(
             url,
             selector.split(":", 1)[1],
             outtmpl=outtmpl,
@@ -639,6 +650,31 @@ def _download_toonworld(
 ) -> Path:
     """Try every host for a toonworld4all.me quality until one works."""
     sources = toonworld.resolve_sources(url, quality_id)
+    return _download_source_list(
+        sources,
+        outtmpl=outtmpl,
+        mode=mode,
+        subtitles=subtitles,
+        on_progress=on_progress,
+        on_log=on_log,
+        should_cancel=should_cancel,
+        label="host",
+    )
+
+
+def _download_raretoon(
+    url: str,
+    quality_id: str,
+    *,
+    outtmpl: str,
+    mode: str = "video",
+    subtitles: bool = False,
+    on_progress: Optional[Callable[[Dict[str, Any]], None]] = None,
+    on_log: Optional[Callable[[str, str], None]] = None,
+    should_cancel: Optional[Callable[[], bool]] = None,
+) -> Path:
+    """Download one rareanimes.foo episode, failing over between hosts."""
+    sources = raretoon.resolve_sources(url, quality_id)
     return _download_source_list(
         sources,
         outtmpl=outtmpl,

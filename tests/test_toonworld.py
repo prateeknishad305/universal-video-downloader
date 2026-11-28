@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 import sys
 from pathlib import Path
+from typing import Dict
 
 import pytest
 
@@ -42,7 +43,25 @@ def fake_fetch(monkeypatch):
         return 404, "", {}
 
     monkeypatch.setattr(http, "fetch", _fetch)
+    patch_archive_session(monkeypatch, _fetch)
     return _fetch
+
+
+def patch_archive_session(monkeypatch, fetch):
+    """Let the archive session answer from the fixtures as well."""
+
+    class _Session:
+        def __init__(self) -> None:
+            self.cookies: Dict[str, str] = {}
+
+        def clear_cookies(self) -> None:
+            self.cookies = {}
+
+        def get(self, url, **kwargs):
+            return fetch(url, **kwargs)
+
+    monkeypatch.setattr(toonworld, "_archive_session", lambda: _Session())
+    return _Session
 
 
 @pytest.fixture(autouse=True)
@@ -206,8 +225,10 @@ def test_resolve_sources_refetches_the_page_for_a_fresh_token(monkeypatch):
 
 
 def test_validate_host_id_flags_the_wrong_id_format():
-    assert toonworld.validate_host_id("Filepress", "1qgzbq5ve6yt3x5jn56zrzv0")
+    # FilePress ids are 24 alphanumeric characters, not hexadecimal ones.
+    assert toonworld.validate_host_id("Filepress", "1qgzbq5ve6yt3x5jn56zrzv0") is None
     assert toonworld.validate_host_id("Filepress", "0123456789abcdef01234567") is None
+    assert toonworld.validate_host_id("Filepress", "too-short")
     assert toonworld.validate_host_id("MEGA", "x" * 52)
     assert toonworld.validate_host_id("MEGA", f"{'y' * 22}#{'k' * 43}") is None
     assert toonworld.validate_host_id("HubCloud", "anything-goes") is None
@@ -220,7 +241,15 @@ def test_validate_host_id_names_the_mega_handle_and_not_the_key():
     assert problem is None
     broken = toonworld.validate_host_id("MEGA", f"{'x' * 8}#{key}")
     assert "8 chars" in broken
-    assert "22 characters" in broken
+    assert "22" in broken
+    assert "chars" in broken
+
+
+def test_validate_host_id_asks_for_the_mega_file_key():
+    """The archive hands out MEGA links without their key."""
+    problem = toonworld.validate_host_id("MEGA", "x" * 52)
+    assert problem is not None
+    assert "key" in problem
 
 
 def test_host_id_from_url_keeps_the_whole_mega_handle():
@@ -248,6 +277,7 @@ def _single_source_episode(monkeypatch, host="HubCloud", token="t" * 64):
     monkeypatch.setattr(
         toonworld, "probe_destination", lambda url: {"state": "ready", "detail": ""}
     )
+    patch_archive_session(monkeypatch, lambda url, **kwargs: (200, "", {}))
 
 
 def test_browser_fallback_is_used_when_the_page_hides_the_file_id(monkeypatch):
@@ -256,7 +286,7 @@ def test_browser_fallback_is_used_when_the_page_hides_the_file_id(monkeypatch):
     monkeypatch.setattr(
         toonworld,
         "resolve_interstitial",
-        lambda token, timeout=60: {
+        lambda token, timeout=60, **_kwargs: {
             "host": "https://hubcloud.mov/drive/",
             "file_id": None,
             "error": None,
@@ -265,7 +295,7 @@ def test_browser_fallback_is_used_when_the_page_hides_the_file_id(monkeypatch):
     monkeypatch.setattr(
         toonworld,
         "_browser_links_for_sources",
-        lambda quality, url, timeout=150: {
+        lambda quality, url, timeout=150, **_kwargs: {
             "t" * 64: {
                 "links": [
                     {
@@ -304,7 +334,7 @@ def test_browser_fallback_is_used_when_the_stored_id_is_dead(monkeypatch):
     monkeypatch.setattr(
         toonworld,
         "resolve_interstitial",
-        lambda token, timeout=60: {
+        lambda token, timeout=60, **_kwargs: {
             "host": "https://hubcloud.mov/drive/",
             "file_id": "cw5hwamg0sy0by7",
             "error": None,
@@ -313,7 +343,7 @@ def test_browser_fallback_is_used_when_the_stored_id_is_dead(monkeypatch):
     monkeypatch.setattr(
         toonworld,
         "_browser_links_for_sources",
-        lambda quality, url, timeout=150: {
+        lambda quality, url, timeout=150, **_kwargs: {
             "t" * 64: {
                 "links": [
                     {
@@ -347,7 +377,7 @@ def test_browser_fallback_reason_is_reported_when_it_cannot_run(monkeypatch):
     monkeypatch.setattr(
         toonworld,
         "resolve_interstitial",
-        lambda token, timeout=60: {
+        lambda token, timeout=60, **_kwargs: {
             "host": "https://hubcloud.mov/drive/",
             "file_id": None,
             "error": None,

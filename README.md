@@ -17,9 +17,10 @@ batch queues, cancellation, and a clean API you can script against.
 | | |
 |---|---|
 | **1,700+ sites** | Every plugin shipped with yt-dlp, listed live in the UI |
-| **Native site support** | `toonworld4all.me` and `multimovies.wtf` are understood natively: season pages, playlists, quality tiers, per-host/per-server failover |
+| **Native site support** | `toonworld4all.me`, `multimovies.wtf` and `rareanimes.foo` (Rare Toons India) are understood natively: season pages, playlists, quality tiers, per-host/per-server failover |
 | **Cloudflare-ready** | Browser impersonation (`curl_cffi`) clears bot challenges without a headless browser |
-| **Quality picker** | Best / 4K / 1080p / 720p / … / audio-only, with size estimates |
+| **Quality picker** | Best / 4K / 1080p / 720p / … / audio-only, with size estimates, shown as clickable chips |
+| **Browse from the UI** | "Download from RareToon" opens the rareanimes.foo catalogue, pick a series and an episode |
 | **Live progress** | Server-sent events stream bytes, speed and ETA as you download |
 | **Audio extraction** | Pull the MP3 (192 kbps) or keep the original audio codec |
 | **Playlists** | Expand a playlist, tick the videos you want, queue them all |
@@ -147,9 +148,13 @@ Everything is controlled by environment variables (see `.env.example`):
 | `MONGO_COLLECTION` | `jobs` | Collection name |
 | `TELEGRAM_BOT_TOKEN` | *(empty)* | Token from [@BotFather](https://t.me/BotFather); enables the bot |
 | `TELEGRAM_ALLOWED_CHATS` | *(empty)* | Comma separated chat ids allowed to use the bot |
-| `TELEGRAM_MAX_UPLOAD_MB` | `50` | Telegram's own upload limit |
+| `TELEGRAM_API_BASE` | *(empty)* | Base URL of a self-hosted Bot API server (accepts files up to 2 GB) |
+| `TELEGRAM_MAX_UPLOAD_MB` | `50` | Telegram's own upload limit (`2000` when `TELEGRAM_API_BASE` is set) |
 | `PUBLIC_URL` | *(empty)* | Public base URL, used in bot messages |
 | `UVD_BROWSER_ENABLED` | `1` | Set to `0` to run without the browser route |
+| `UVD_REMOTE_BROWSER_URL` | *(empty)* | Remote Chromium service for deployments without a local browser |
+| `UVD_REMOTE_BROWSER_TOKEN` | *(empty)* | Bearer token of that service |
+| `UVD_RARETOON_API_BASE` | `https://www.rareanimes.foo/wp-json/wp/v2` | Catalogue API of the Rare Toons site |
 | `UVD_BROWSER_EXECUTABLE` | *(auto)* | Path of the Chromium build |
 | `UVD_BROWSER_HEADLESS` | `1` | `0` shows the browser window |
 | `UVD_BROWSER_PROFILE` | `./data/browser-profile` | Profile that keeps the clearance cookies |
@@ -251,6 +256,7 @@ deploys; without a disk the files disappear when the service restarts.
 |---|---|---|
 | `GET` | `/api/health` | Version, ffmpeg availability, settings |
 | `GET` | `/api/sites` | Every supported site plugin |
+| `GET` | `/api/catalogue/search` | Search the Rare Toons catalogue (`?site=raretoon&q=black+clover`) |
 | `POST` | `/api/analyze` | Inspect a URL → title, thumbnail, formats, quality ladder |
 | `POST` | `/api/jobs` | Queue a download → returns a job |
 | `POST` | `/api/jobs/batch` | Queue up to 100 downloads at once |
@@ -296,6 +302,9 @@ app/
     toonworld.py        Native toonworld4all.me extractor
     toonworld_hosts.py  Filepress, GDFlix, HubCloud, MEGA and AppDrive resolvers
     multimovies.py      Native multimovies.wtf extractor
+    raretoon.py         Native rareanimes.foo (Rare Toons India) catalogue
+    raretoon_hosts.py   HubCloud / Pixeldrain / Argon / GoFile / MEGA resolvers
+    remote_browser.py   Remote Chromium service used as browser fallback
     embed_resolver.py   Resolves the streaming providers used by multimovies
 static/
   index.html        Single-page UI
@@ -308,6 +317,7 @@ tests/
   test_toonworld_resolution.py  Resolution pipeline and download checks
   test_jobs_cancel.py      Cancel and delete behaviour of the job queue
   test_multimovies.py      multimovies.wtf extractor
+  test_raretoon.py         rareanimes.foo catalogue and host resolvers
   test_storage.py          MongoDB / in-memory job history
   test_telegram_bot.py     Telegram command handling
   test_telegram_flow.py    Telegram keyboard and upload flow
@@ -359,15 +369,19 @@ Talk to [@BotFather](https://t.me/BotFather) to get a token, then send a link:
 |---|---|
 | `/start`, `/help` | Usage instructions |
 | `/sites` | How many sites are supported |
+| `/raretoon <title>` | Search the Rare Toons catalogue and pick a series |
 | `/history` | Your recent downloads |
 | `/cancel <job-id>` | Stop a running download |
 | Send a link | The qualities appear as inline buttons |
 | Pick a quality | The download starts and the message becomes a live progress bar |
 | Finished | The file is uploaded back into the chat (video or document) |
 
-For a season page the bot lists the episodes as buttons, so a whole season can
-be pulled one episode at a time. Files larger than Telegram's 50 MB limit are
-reported with a link to the web UI instead of being silently dropped.
+A pasted link is enough - no command needed. For a season page the bot lists
+the episodes as buttons (paged, ten at a time), so a whole season can be pulled
+one episode at a time. Every running download shows its job id and a cancel
+button. Files larger than Telegram's 50 MB limit are reported with a link to
+the web UI; point `TELEGRAM_API_BASE` at a self-hosted Bot API server to raise
+that limit to 2 GB.
 
 **Locking it down**
 
@@ -673,6 +687,47 @@ on purpose:
 | The download list | Capped at 100 cards; the oldest finished ones are dropped. |
 | Progress updates | Coalesced into one paint per frame, and a card is updated in place instead of being rebuilt. |
 | Finished jobs on the server | The manager keeps at most 120 finished jobs in memory; the MongoDB store (when configured) keeps the history. |
+
+## Native support: rareanimes.foo (Rare Toons India)
+
+`rareanimes.foo` is read natively as well. The site publishes its catalogue
+through the WordPress REST API, so the downloader lists the series, the
+episodes and every download link itself - no browser, no plugin, no scraping
+of the rendered page.
+
+| Link | What you get |
+|---|---|
+| `https://www.rareanimes.foo/<series>/` | The series as a playlist of episodes |
+| `https://www.rareanimes.foo/<series>/episode/<n>/?variant=<label>` | One episode with all its qualities |
+| The UI button "RareToon" | A catalogue search, then the same episode list |
+| `/raretoon <title>` in Telegram | The same catalogue search from the chat |
+
+**How it works**
+
+1. The catalogue is read through `wp-json/wp/v2/posts` (`UVD_RARETOON_API_BASE`
+   points somewhere else if the site moves).
+2. Every post is parsed into info block, episodes and their download links -
+   the same logic the retired PHP API of the project used.
+3. The links are resolved host by host:
+
+| Host | How it is resolved |
+|---|---|
+| Argon | The page is read, its token is used for the JSON API - that is where the real 360p / 720p / 1080p files come from |
+| HubCloud | The drive page hands over to the R2 handler, which returns a signed download URL |
+| Pixeldrain | `api/file/<id>/info` gives the name and the size, the download is `api/file/<id>?download` |
+| GoFile | Guest token plus the `x-website-token` window, then the contents API |
+| MEGA | The shared MEGA client |
+
+A dead host never stops the download: the requested host is tried first, the
+other hosts of the same episode follow as a fallback, and the UI shows which
+one delivered the file.
+
+**Quality ids**
+
+Every quality is encoded as `raretoon:<variant>:<host>[:<quality>]`, for
+example `raretoon:hindi-sub:argon:1080p-fhd` or `raretoon:hindi-sub:pixeldrain`.
+
+---
 
 ## Troubleshooting
 

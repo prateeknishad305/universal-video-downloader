@@ -337,3 +337,44 @@ def test_supported_sites_endpoint_lists_extractors(client):
     body = response.json()
     assert body["count"] > 1000
     assert "youtube" in body["sites"]
+
+
+def test_catalogue_search_returns_raretoon_results(client, monkeypatch):
+    from app.sources import raretoon
+
+    monkeypatch.setattr(
+        raretoon,
+        "search",
+        lambda term, page=1, per_page=20, timeout=45: {
+            "query": term,
+            "page": page,
+            "count": 1,
+            "results": [
+                {
+                    "id": 1,
+                    "slug": "one-piece",
+                    "title": "One Piece",
+                    "url": "https://www.rareanimes.foo/one-piece/",
+                    "episodes": 1000,
+                    "thumbnail": "cover.jpg",
+                }
+            ],
+        },
+    )
+
+    response = client.get("/api/catalogue/search", params={"site": "raretoon", "q": "one piece"})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["site"] == "raretoon"
+    assert body["count"] == 1
+    assert body["results"][0]["title"] == "One Piece"
+
+
+def test_catalogue_search_rejects_an_unknown_site(client):
+    assert client.get("/api/catalogue/search", params={"site": "nope", "q": "x"}).status_code == 400
+
+
+def test_catalogue_search_without_a_term_is_empty(client):
+    body = client.get("/api/catalogue/search", params={"site": "raretoon", "q": ""}).json()
+    assert body["count"] == 0
+    assert body["results"] == []

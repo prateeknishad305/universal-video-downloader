@@ -96,6 +96,90 @@ def test_gdflix_reports_a_removed_file(monkeypatch):
     assert result.state == "missing"
 
 
+def test_gdflix_notices_a_dead_file_behind_the_scripts(monkeypatch):
+    """The notice sits far down the page, behind the meta tags."""
+    body = "<html><head>" + ("<meta name='x' content='y'>" * 400) + (
+        "</head><body><strong>404! Page Not Found</strong></body></html>"
+    )
+
+    monkeypatch.setattr(toonworld_hosts.http, "fetch", lambda url, **_kw: (200, body, {}))
+    result = toonworld_hosts.resolve_gdflix("abc123")
+    assert result.state == "missing"
+
+
+# --------------------------------------------------------------------------- #
+# prefixes
+# --------------------------------------------------------------------------- #
+
+
+def test_the_stored_prefix_keeps_its_path():
+    prefix = toonworld_hosts._site_prefix(
+        "https://hubcloud.mov/video/", toonworld_hosts.HUBCLOUD_BASE, "/drive/"
+    )
+    assert prefix == "https://hubcloud.mov/video/"
+
+
+def test_a_prefix_without_a_path_falls_back_to_the_known_one():
+    prefix = toonworld_hosts._site_prefix(
+        "hubcloud.mov", toonworld_hosts.HUBCLOUD_BASE, "/drive/"
+    )
+    assert prefix == "https://hubcloud.mov/drive/"
+
+
+def test_hubcloud_uses_the_path_the_archive_stored(monkeypatch):
+    session = FakeSession(pages={"https://hubcloud.mov/video/abc123": "the file page"})
+    monkeypatch.setattr(toonworld_hosts, "_session", lambda: session)
+    toonworld_hosts.resolve_hubcloud("abc123", domain="https://hubcloud.mov/video/")
+    assert "https://hubcloud.mov/video/abc123" in session.calls
+
+
+def test_hubcloud_asks_the_api_with_the_stored_page(monkeypatch):
+    session = FakeSession(pages={"https://hubcloud.mov/video/abc123": "the file page"})
+    monkeypatch.setattr(toonworld_hosts, "_session", lambda: session)
+    toonworld_hosts.resolve_hubcloud("abc123", domain="https://hubcloud.mov/video/")
+    assert "https://hubcloud.mov/api/downloader.php" in session.calls
+
+
+def test_a_dead_hubcloud_id_is_reported_as_missing(monkeypatch):
+    session = FakeSession(pages={"https://hubcloud.mov/video/abc123": "404 ! File Not Found"})
+    monkeypatch.setattr(toonworld_hosts, "_session", lambda: session)
+    result = toonworld_hosts.resolve_hubcloud("abc123", domain="https://hubcloud.mov/video/")
+    assert result.state == "missing"
+
+
+def test_a_sibling_domain_is_tried_when_the_id_is_missing(monkeypatch):
+    seen = []
+
+    def _resolve(file_id, *, timeout=45, domain=None):
+        seen.append(domain)
+        if domain == "hubcloud.link":
+            return toonworld_hosts.HostResult(
+                url="https://cdn.hubcloud.dev/e.mkv", state="ready", detail="resolved"
+            )
+        return toonworld_hosts.HostResult(state="missing", detail="gone")
+
+    monkeypatch.setattr(toonworld_hosts, "RESOLVERS", {"hubcloud": _resolve})
+    result = toonworld_hosts.resolve(
+        "HubCloud", "abc123", domain="https://hubcloud.mov/video/"
+    )
+    assert result.ready
+    assert result.url == "https://cdn.hubcloud.dev/e.mkv"
+    assert "hubcloud.link" in seen
+
+
+def test_a_missing_id_is_not_replaced_by_a_page_of_a_sibling(monkeypatch):
+    def _resolve(file_id, *, timeout=45, domain=None):
+        if domain == "hubcloud.link":
+            return toonworld_hosts.HostResult(state="page", detail="an advertisement")
+        return toonworld_hosts.HostResult(state="missing", detail="gone")
+
+    monkeypatch.setattr(toonworld_hosts, "RESOLVERS", {"hubcloud": _resolve})
+    result = toonworld_hosts.resolve(
+        "HubCloud", "abc123", domain="https://hubcloud.mov/video/"
+    )
+    assert result.state == "missing"
+
+
 # --------------------------------------------------------------------------- #
 # hubcloud
 # --------------------------------------------------------------------------- #

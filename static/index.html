@@ -59,6 +59,24 @@
         </button>
       </div>
       <p class="hint" id="inputHint">Supports YouTube, TikTok, Twitter/X, Instagram, Vimeo, Facebook, Reddit, Bilibili, SoundCloud, Twitch and 1,700+ more.</p>
+      <div class="source-bar">
+        <span class="source-label">Download from</span>
+        <button class="source-chip" type="button" data-source="raretoon">
+          <span class="source-emoji">⭐</span>
+          <span class="source-name">RareToon</span>
+          <small>rareanimes.foo</small>
+        </button>
+        <button class="source-chip" type="button" data-source="toonworld">
+          <span class="source-emoji">🎬</span>
+          <span class="source-name">ToonWorld</span>
+          <small>toonworld4all.me</small>
+        </button>
+        <button class="source-chip" type="button" data-source="multimovies">
+          <span class="source-emoji">🌐</span>
+          <span class="source-name">MultiMovies</span>
+          <small>multimovies.wtf</small>
+        </button>
+      </div>
     </div>
 
     <div id="results" class="results"></div>
@@ -99,6 +117,21 @@
     <input id="sitesSearch" class="search-input" type="search" placeholder="Filter sites..." />
     <div class="site-list" id="siteList"></div>
     <p id="sitesEmpty" style="color:var(--muted);font-size:13px" hidden>No site matches that filter.</p>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="catalogueModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="catalogueModalTitle">
+    <div class="modal-head">
+      <h2 id="catalogueModalTitle">🔎 Rare Toons catalogue</h2>
+      <button class="ghost-btn icon-only" id="closeCatalogueBtn" type="button" aria-label="Close">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12" /></svg>
+      </button>
+    </div>
+    <input id="catalogueSearch" class="search-input" type="search" placeholder="Search a series, for example: one piece" />
+    <div class="catalogue-list" id="catalogueList">
+      <p class="catalogue-note">Type a title to search rareanimes.foo.</p>
+    </div>
   </div>
 </div>
 

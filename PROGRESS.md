@@ -1,5 +1,122 @@
 # Progress
 
+## 2026-11-28 - Rare Toons catalogue, Telegram fix and UI polish
+
+### Modules
+
+| Module | What it does | State |
+|---|---|---|
+| `app/sources/raretoon.py` | Reads the rareanimes.foo catalogue through the WordPress REST API, parses info block, episodes, variants and links, and builds the virtual episode URLs | done |
+| `app/sources/raretoon_hosts.py` | Resolves Argon (real quality files), HubCloud (signed R2 URL), Pixeldrain, GoFile, MEGA and direct files | done |
+| `app/ytdlp_client.py` | The source loop now covers raretoon, and `raretoon:<variant>:<host>[:<quality>]` selectors download through the shared engine | done |
+| `app/telegram_bot.py` | Pasted links work without a command, the job id and a cancel button show up, the progress updates every second, `.mkv` goes out as a document, `/raretoon` searches the catalogue | done |
+| `app/main.py` | `GET /api/catalogue/search`, the single page app is served with cache busting asset names | done |
+| `static/index.html`, `static/app.js`, `static/styles.css` | Source buttons (RareToon / ToonWorld / MultiMovies), quality chips with sizes, emoji status, a catalogue modal, faster progress animation | done |
+
+### Endpoints
+
+| Endpoint | Change |
+|---|---|
+| `GET /api/catalogue/search` | Searches the Rare Toons catalogue (`?site=raretoon&q=…`) |
+| `GET /` | Serves the page with versioned asset names, so no browser keeps an old `app.js` |
+| `GET /app.js`, `GET /styles.css` | Sent with `no-cache`, the platform proxy would otherwise keep them for four hours |
+
+### Fixes on this date
+
+- The Telegram bot only answered `/download <link>`, a pasted link was
+  ignored. Every message that carries a URL is handled now.
+- The upload limit was checked against the Bot API limit of 50 MB, so a
+  normal episode could never be sent. `TELEGRAM_API_BASE` points the bot at a
+  self-hosted Bot API server (2 GB) and the message explains the limit when
+  the file is too big.
+- `.mkv` was sent with `reply_video`, which Telegram rejects. Video
+  containers that Telegram accepts stay a video, everything else becomes a
+  document.
+- The progress was polled every two seconds and the job id was never shown,
+  so `/cancel` could not be used. The message now shows the id, carries a
+  cancel button and updates every second.
+- The preview instance ran an old build with `API_TOKEN` set, so every call
+  from the browser was answered with `401` and the UI showed a fetch error.
+- The page is served with `no-cache` and versioned asset names, and a `401`
+  now produces a readable hint instead of a bare fetch error.
+
+### Live state from this machine
+
+- A Rare Toons episode downloads end to end: `raretoon_live.mkv`, 205115497
+  bytes, `ffprobe` reads it clean.
+- The catalogue search answers with real series, the episode analysis lists
+  the Argon quality tiers (1080p FHD, 720p HD, 360p SD) plus the HubCloud,
+  Pixeldrain and MEGA mirrors.
+- MultiMovies still works: `mm_regression2.mp4`, 198399318 bytes, `ffprobe`
+  clean.
+- `pytest -q` - 174 passed, 2 skipped.
+
+## 2026-11-28 - toonworld ad shortener, session cookies and link cache
+
+### Modules
+
+| Module | What it does | State |
+|---|---|---|
+| `app/sources/http.py` | New `Session`: keeps its cookies, paces its requests and can keep a redirect instead of following it | done |
+| `app/sources/toonworld.py` | Reads the interstitial through one paced session, hands the cookies of that session to the browser, walks the shortener and asks the archive again for the file | done |
+| `app/sources/browser.py` | The session can take cookies (`set_cookies`) and read them again (`cookies_for`) | done |
+| `app/sources/remote_browser.py` | The remote session writes the cookies through the page script | done |
+| `app/sources/toonworld_hosts.py` | Host resolvers with the stored domain, a sibling domain fallback and a whole body check for a missing file | done |
+
+### Endpoints
+
+| Endpoint | Change |
+|---|---|
+| `GET /api/health` | Reports the browser profile that clears the verification of the ad shortener |
+| `DELETE /api/jobs/{id}` | A running job is stopped, its partial files are removed and the job stays out of the history |
+| `POST /api/jobs/{id}/cancel` | A cancel that arrives after the file was written removes that file |
+
+### What the archive really does
+
+- The id the interstitial prints is a **placeholder**: the archive mints a
+  fresh random id for every request and every host rejects it.
+- The real id sits behind the ad shortener of the interstitial. All four
+  hosts and all four qualities of an episode share **one** shortener link, so
+  clearing it once is enough for the whole episode.
+- The archive answers a burst of requests with the page it shows for an
+  unknown item, so the resolver paces its requests and repeats that answer.
+- A visitor that comes back with the cookies of that session is redirected;
+  when the redirect points at a host file, the file has been unlocked.
+
+### Fixes on this date
+
+- The interstitial is read over a session that keeps its cookies, so the
+  browser can continue with the session the archive handed out instead of
+  starting from scratch.
+- The shortener is walked with a broader button search (buttons, links, role
+  buttons, iframes) that never touches a verification widget and never opens
+  a media file directly.
+- A resolved link is kept on disk (`data/toonworld-links.json`, 12 h), so the
+  next job of the same episode starts immediately.
+- The local Chromium is shared by the whole process: the profile stays open,
+  the clearance cookie survives and parallel jobs do not fight over the
+  profile lock.
+- The report of a blocked host names the browser profile, so the one step a
+  person has to do (the Cloudflare checkbox of the shortener) is clear.
+
+### Tests
+
+- `tests/test_http_session.py` (new) - the cookies, the redirects and the
+  pacing of the session.
+- `tests/test_toonworld_resolution.py` - the unlocked file, the repeated
+  request, the cookies of the browser and the link cache.
+- `tests/test_toonworld_shortener.py` - the shortener steps with a real
+  Chromium against a mock shortener.
+- `pytest -q` - 147 passed, 2 skipped.
+
+### Live state from this machine
+
+- A toonworld episode ends with the exact reason per host: the placeholder is
+  rejected by the host and the ad shortener asks for a Cloudflare
+  verification, which is not clicked.
+- A normal site still downloads end to end: a MultiMovies episode finished as
+  198399318 bytes and `ffprobe` reads the file.
+
 ## 2026-11-27 - toonworld browser fallback, host domains and job cancel
 
 ### Modules

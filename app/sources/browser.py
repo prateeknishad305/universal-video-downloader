@@ -231,6 +231,42 @@ class BrowserSession:
             except Exception:
                 pass
 
+    def set_cookies(self, cookies: Dict[str, str], domain: str) -> None:
+        """Put cookies into the session, e.g. the ones a page handed out.
+
+        The archive hands out a session cookie when it renders a download
+        page.  A visitor that carries that cookie back to the archive is
+        recognised, so the browser has to know it.
+        """
+        if self._context is None or not cookies:
+            return
+        payload = [
+            {
+                "name": name,
+                "value": value,
+                "domain": domain,
+                "path": "/",
+            }
+            for name, value in cookies.items()
+            if value
+        ]
+        if not payload:
+            return
+        try:
+            self._context.add_cookies(payload)
+        except Exception:
+            pass
+
+    def cookies_for(self, domain: str) -> Dict[str, str]:
+        """Return the cookies the session holds for *domain*."""
+        if self._context is None:
+            return {}
+        try:
+            found = self._context.cookies([domain])
+        except Exception:
+            return {}
+        return {cookie["name"]: cookie["value"] for cookie in found or []}
+
     def goto(self, url: str, *, wait_until: str = "domcontentloaded") -> Any:
         """Navigate to *url* and return the response."""
         return self.page.goto(url, wait_until=wait_until, timeout=self.timeout_ms)

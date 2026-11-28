@@ -18,6 +18,10 @@ services:
         value: "1"
       - key: UVD_BROWSER_ENABLED
         value: "0"
+      - key: UVD_REMOTE_BROWSER_URL
+        sync: false
+      - key: UVD_REMOTE_BROWSER_TOKEN
+        sync: false
       - key: UVD_MAX_FILE_MB
         value: "2048"
       - key: UVD_MIN_FREE_DISK_MB

@@ -20,13 +20,14 @@ Supported hosts: HubCloud, Filepress, GDFlix and MEGA.
 
 from __future__ import annotations
 
+import atexit
 import json
 import re
+import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import http
-from . import toonworld_hosts
+from . import http, toonworld_hosts
 
 SITE = "toonworld4all.me"
 ARCHIVE = "archive.toonworld4all.me"
@@ -34,24 +35,18 @@ ARCHIVE = "archive.toonworld4all.me"
 _EPISODE_RE = re.compile(
     rf"https?://{re.escape(ARCHIVE)}/episode/(?P<slug>[a-z0-9\-]+)", re.I
 )
-_PROPS_RE = re.compile(r"window\.__PROPS__\s*=\s*(\{.*?\});?\s*</script>", re.S)
-_CODE_RE = re.compile(r'<code[^>]*>(.*?)</code>', re.S)
-_TAG_RE = re.compile(r"<[^>]+>")
-# The front end lists its titles in two shapes: a heading with a link (the
-# category, tag and home pages) and a list item (the "all movies" pages).
-_CARD_HEADING_RE = re.compile(
-    r'<h[234][^>]*>\s*<a[^>]+href="(?P<url>[^"]+)"[^>]*>(?P<title>[^<]{2,160})', re.I
+_MOVIE_RE = re.compile(
+    rf"https?://{re.escape(ARCHIVE)}/movie/(?P<slug>[a-z0-9\-]+)", re.I
 )
-_CARD_LIST_RE = re.compile(
-    r'<li[^>]*>.{0,400}?<a[^>]+href="(?P<url>[^"]+)"[^>]*>(?P<title>[^<]{2,160})', re.S | re.I
+# A detail page on the WordPress front end points at the archive.
+_DETAIL_RE = re.compile(
+    rf"https?://{re.escape(ARCHIVE)}/(?:episode|movie)/[a-z0-9\-]+", re.I
 )
 # A link from the front end to another detail page (show or movie).
 _SHOW_LINK_RE = re.compile(
     rf"https?://(?:www\.)?{re.escape(SITE)}/[a-z0-9\-_]+/?", re.I
 )
-_MOVIE_RE = re.compile(
-    rf"https?://{re.escape(ARCHIVE)}/movie/(?P<slug>[a-z0-9\-]+)", re.I
-)
+
 # WordPress plumbing and the site's own index pages are not titles.
 _NOT_A_TITLE = (
     "/comments",
@@ -72,19 +67,33 @@ _NOT_A_TITLE = (
     "/first-on-ne",
     "/exclusive-shows",
     "/dmca",
+    "/privacy",
+    "/terms",
+    "/contact",
+    "/about",
 )
-_HEADING_RE = re.compile(
-    r'mks_accordion_heading[^>]*><strong>(?P<title>[^<]+)</strong>'
-    r'(?P<body>(?:(?!mks_accordion_heading).)*)',
-    re.S,
+_PROPS_RE = re.compile(r"window\.__PROPS__\s*=\s*(\{.*?\});?\s*</script>", re.S)
+_CODE_RE = re.compile(r'<code[^>]*>(.*?)</code>', re.S)
+_TAG_RE = re.compile(r"<[^>]+>")
+# The front end lists its titles in two shapes: a heading with a link (the
+# category, tag and home pages) and a list item (the "all movies" pages).
+_CARD_HEADING_RE = re.compile(
+    r'<h[234][^>]*>\s*<a[^>]+href="(?P<url>[^"]+)"[^>]*>(?P<title>[^<]{2,160})', re.I
+)
+_CARD_LIST_RE = re.compile(
+    r'<li[^>]*>.{0,400}?<a[^>]+href="(?P<url>[^"]+)"[^>]*>(?P<title>[^<]{2,160})', re.S | re.I
+)
+# A season page lists every episode in an accordion: the heading carries the
+# episode title and the link that follows points at the archive episode.
+_HEADING_TITLE_RE = re.compile(
+    r'mks_accordion_heading[^>]*><strong>(?P<title>[^<]+)</strong>', re.I
 )
 _EPISODE_HREF_RE = re.compile(
-    r'href="(?P<url>(?:https?://[^"]+)?/episode/(?P<slug>[a-z0-9\-]+))"',
-    re.I,
+    r'href="(?P<url>(?:https?://[^"]+)?/episode/(?P<slug>[a-z0-9\-]+))"', re.I
 )
+# Some seasons link through the archive redirect instead of the episode.
 _REDIRECT_HREF_RE = re.compile(
-    r'href="(?P<url>(?:https?://[^"]+)?/redirect/(?P<token>[a-f0-9]+))"',
-    re.I,
+    r'href="(?P<url>(?:https?://[^"]+)?/redirect/(?P<token>[a-z0-9\-]+))"', re.I
 )
 
 
@@ -135,35 +144,65 @@ def _host_slug(host: str) -> str:
 
 def probe_season(url: str) -> Dict[str, Any]:
     """Turn a season page into a playlist of episodes."""
-    status, body, _ = http.fetch(url)
-    if status >= 400:
-        raise ToonWorldError(f"The season page returned HTTP {status}.")
+    return probe_show(url)
+
+
+# --------------------------------------------------------------------------- #
+# detail pages (shows and movies)
+# --------------------------------------------------------------------------- #
+
+
+def probe_show(url: str, body: Optional[str] = None) -> Dict[str, Any]:
+    """Turn a show page into a playlist of episode URLs."""
+    if body is None:
+        status, body, _ = http.fetch(url)
+        if status >= 400:
+            raise ToonWorldError(f"The page returned HTTP {status}.")
 
     entries: List[Dict[str, Any]] = []
     seen = set()
-    for match in _HEADING_RE.finditer(body):
-        title = re.sub(r"\s+", " ", match.group("title")).strip()
-        block = match.group("body")
-        episode = _EPISODE_HREF_RE.search(block)
-        if episode:
-            key = episode.group("slug")
-            link = episode.group("url")
-        else:
-            redirect = _REDIRECT_HREF_RE.search(block)
-            if not redirect:
-                continue
-            key = redirect.group("token")
-            link = redirect.group("url")
+    headings = [
+        (match.start(), re.sub(r"\s+", " ", match.group("title")).strip())
+        for match in _HEADING_TITLE_RE.finditer(body)
+    ]
+
+    def _title_for(position: int, fallback: str) -> str:
+        title = ""
+        for heading_position, heading_title in headings:
+            if heading_position >= position:
+                break
+            title = heading_title
+        return title or fallback
+
+    for match in _EPISODE_HREF_RE.finditer(body):
+        key = match.group("slug")
         if key in seen:
             continue
         seen.add(key)
-        if not link.startswith("http"):
-            link = f"https://{ARCHIVE}{link}"
         entries.append(
             {
                 "id": key,
-                "title": title,
-                "url": link,
+                "title": _title_for(match.start(), key.replace("-", " ").title()),
+                "url": f"https://{ARCHIVE}/episode/{key}",
+                "duration": None,
+                "thumbnail": None,
+                "uploader": None,
+            }
+        )
+
+    for match in _REDIRECT_HREF_RE.finditer(body):
+        token = match.group("token")
+        if token in seen:
+            continue
+        seen.add(token)
+        redirect_url = match.group("url")
+        if not redirect_url.lower().startswith("http"):
+            redirect_url = f"https://{ARCHIVE}{redirect_url}"
+        entries.append(
+            {
+                "id": token,
+                "title": _title_for(match.start(), token.replace("-", " ").title()),
+                "url": redirect_url,
                 "duration": None,
                 "thumbnail": None,
                 "uploader": None,
@@ -189,16 +228,16 @@ def probe_season(url: str) -> Dict[str, Any]:
             )
 
     if not entries:
-        raise ToonWorldError("No episodes were found on that season page.")
+        raise ToonWorldError("No episodes were found on that page.")
 
     title = re.search(r"<title>(.*?)</title>", body, re.S)
-    season_title = title.group(1).split("|")[0].strip() if title else "Season"
-    season_title = re.sub(r"^Download\s+", "", season_title, flags=re.I)
+    show_title = title.group(1).split("|")[0].strip() if title else "Show"
+    show_title = re.sub(r"^Download\s+", "", show_title, flags=re.I)
 
     return {
         "kind": "playlist",
         "id": re.sub(r"[^a-z0-9]+", "-", url.lower())[-60:],
-        "title": season_title,
+        "title": show_title,
         "uploader": "ToonWorld4All",
         "thumbnail": None,
         "webpage_url": url,
@@ -208,9 +247,23 @@ def probe_season(url: str) -> Dict[str, Any]:
     }
 
 
-# --------------------------------------------------------------------------- #
-# movie, listing and archive helpers
-# --------------------------------------------------------------------------- #
+def archive_item_url(url: str, body: Optional[str] = None) -> Optional[str]:
+    """Return the archive URL that a front-end detail page points at.
+
+    A show page points at one archive page per episode and a movie page at
+    a single ``/movie/`` page.
+    """
+    if body is None:
+        status, body, _ = http.fetch(url)
+        if status >= 400:
+            return None
+    movie = _MOVIE_RE.search(body)
+    if movie:
+        return f"https://{ARCHIVE}/movie/{movie.group('slug')}"
+    episode = _EPISODE_RE.search(body)
+    if episode:
+        return f"https://{ARCHIVE}/episode/{episode.group('slug')}"
+    return None
 
 
 def _is_title_link(link: str) -> bool:
@@ -252,27 +305,8 @@ def _listing_cards(body: str) -> List[Tuple[str, str]]:
     return cards
 
 
-def archive_item_url(url: str, body: Optional[str] = None) -> Optional[str]:
-    """Return the archive URL that a front-end detail page points at.
-
-    A show page points at one archive page per episode and a movie page at
-    a single ``/movie/`` page.
-    """
-    if body is None:
-        status, body, _ = http.fetch(url)
-        if status >= 400:
-            return None
-    movie = _MOVIE_RE.search(body)
-    if movie:
-        return f"https://{ARCHIVE}/movie/{movie.group('slug')}"
-    episode = _EPISODE_HREF_RE.search(body)
-    if episode:
-        return episode.group("url")
-    return None
-
-
 def probe_listing(url: str, body: Optional[str] = None, pages: int = 3) -> Dict[str, Any]:
-    """Turn a category, tag, index or home page into a playlist of titles.
+    """Turn a category, tag, list or home page into a playlist of titles.
 
     Those pages list the shows and movies of the front end; each entry
     points at the detail page, which is then analysed for the episodes
@@ -354,7 +388,7 @@ def probe_listing(url: str, body: Optional[str] = None, pages: int = 3) -> Dict[
 
 
 def probe_episode(url: str) -> Dict[str, Any]:
-    """Turn an episode page into a video with one format per quality+host."""
+    """Turn an episode or movie page into a video with one format per quality+host."""
     status, body, _ = http.fetch(url)
     if status >= 400:
         raise ToonWorldError(f"The episode page returned HTTP {status}.")
@@ -479,25 +513,144 @@ def probe(url: str) -> Dict[str, Any]:
     if status >= 400:
         raise ToonWorldError(f"The page returned HTTP {status}.")
 
-    if _EPISODE_HREF_RE.search(body) or _REDIRECT_HREF_RE.search(body):
+    episodes = _EPISODE_RE.findall(body)
+    movies = _MOVIE_RE.findall(body)
+    if episodes:
         # A show page: one archive link per episode.
-        return probe_season(url)
-
-    movie = _MOVIE_RE.search(body)
-    if movie:
+        return probe_show(url, body)
+    if movies:
         # A movie page: the file lives on the archive.
-        analysis = probe_episode(f"https://{ARCHIVE}/movie/{movie.group('slug')}")
-        analysis.pop("quality_map", None)
+        analysis = probe_episode(f"https://{ARCHIVE}/movie/{movies[0]}")
         # Keep the page the user pasted.
         analysis["webpage_url"] = url
         return analysis
-
     return probe_listing(url, body)
 
 
 # --------------------------------------------------------------------------- #
 # link resolution
 # --------------------------------------------------------------------------- #
+
+
+# The archive blocks visitors that send bursts of requests, so the requests
+# that read its pages are spaced out.
+_ARCHIVE_REQUEST_DELAY = 2.5
+_ARCHIVE_SESSION: Optional[http.Session] = None
+_ARCHIVE_SESSION_LOCK = threading.Lock()
+_BROWSER_LOCK = threading.RLock()
+_LOCAL_SESSION: Optional[Any] = None
+
+
+def _archive_session() -> http.Session:
+    """Return the shared session that talks to the archive."""
+    global _ARCHIVE_SESSION
+    with _ARCHIVE_SESSION_LOCK:
+        if _ARCHIVE_SESSION is None:
+            _ARCHIVE_SESSION = http.Session(delay=_ARCHIVE_REQUEST_DELAY)
+        return _ARCHIVE_SESSION
+
+
+def resolve_interstitial(
+    token: str,
+    timeout: int = 60,
+    *,
+    session: Optional[http.Session] = None,
+    cookies: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    """Read the download page of a redirect token.
+
+    The archive app returns the destination page to a visitor that has no
+    session cookie yet; that page spells out the file URL and carries the ad
+    shortener that guards the real files.  The id it prints is a placeholder
+    until the shortener has been passed, so the caller can fall back to a
+    browser when the host rejects it.
+
+    A visitor that already passed the ads is redirected instead of served the
+    page; the location of that redirect is the file that has been unlocked.
+    """
+    if not token:
+        return {"error": "The link did not contain a redirect token."}
+    url = f"https://{ARCHIVE}/redirect/{token}"
+    client = session or _archive_session()
+
+    body = ""
+    status = 0
+    headers: Dict[str, str] = {}
+    for attempt in range(3):
+        try:
+            status, body, headers = client.get(
+                url,
+                timeout=timeout,
+                cookies=cookies,
+                allow_redirects=False,
+            )
+        except Exception as exc:  # noqa: BLE001
+            return {"error": f"Could not reach the redirect service: {exc}"}
+
+        if status in (301, 302, 303, 307, 308):
+            location = headers.get("location") or headers.get("Location") or ""
+            host, file_id = host_id_from_url(location)
+            return {
+                "destination": location or None,
+                "printed": None,
+                "shortener": location or None,
+                "host": host,
+                "file_id": file_id,
+                "unlocked": bool(host and file_id),
+                "cookies": client.cookies,
+                "error": None,
+            }
+
+        if status >= 400:
+            return {"error": f"The redirect service returned HTTP {status}."}
+
+        if _PROPS_RE.search(body) or _CODE_RE.search(body):
+            break
+
+        # The archive answers bursts of requests with the page it shows for an
+        # unknown item, so the request is repeated after a short wait.
+        if attempt < 2:
+            time.sleep(2.0 + attempt * 2.0)
+    else:
+        return {
+            "error": "The redirect service did not return a download page.",
+            "destination": None,
+            "printed": None,
+            "shortener": None,
+            "host": None,
+            "file_id": None,
+            "unlocked": False,
+            "cookies": client.cookies,
+        }
+
+    props: Dict[str, Any] = {}
+    match = _PROPS_RE.search(body)
+    if match:
+        raw = match.group(1).replace('\\"', '"').replace("\\'", "'")
+        try:
+            props = json.loads(raw)
+        except json.JSONDecodeError:
+            props = {}
+
+    link = props.get("link") or {}
+    printed = None
+    for code_match in _CODE_RE.finditer(body):
+        candidate = _TAG_RE.sub("", code_match.group(1)).strip()
+        if candidate.startswith("http"):
+            printed = candidate
+            break
+
+    shortener = props.get("destination") or None
+    return {
+        "destination": printed or shortener,
+        "printed": printed,
+        "shortener": shortener,
+        "host": link.get("domain") or None,
+        "file_id": link.get("hidden") or None,
+        "unlocked": False,
+        "cookies": client.cookies,
+        "error": None,
+    }
 
 
 def resolve_destination(token: str, timeout: int = 60) -> Tuple[Optional[str], Optional[str]]:
@@ -508,32 +661,18 @@ def resolve_destination(token: str, timeout: int = 60) -> Tuple[Optional[str], O
     request with the same session is redirected straight to the ad shortener,
     so every token is resolved with a fresh session.
     """
-    if not token:
-        return None, "The link did not contain a redirect token."
-    url = f"https://{ARCHIVE}/redirect/{token}"
-    try:
-        status, body, _ = http.fetch(url, timeout=timeout)
-    except Exception as exc:  # noqa: BLE001
-        return None, f"Could not reach the redirect service: {exc}"
+    interstitial = resolve_interstitial(token, timeout=timeout)
+    if interstitial.get("error"):
+        return None, interstitial["error"]
+    destination = interstitial.get("destination")
+    if not destination:
+        return None, "The redirect service did not reveal a destination URL."
+    return destination, None
 
-    if status >= 400:
-        return None, f"The redirect service returned HTTP {status}."
-
-    for match in _CODE_RE.finditer(body):
-        candidate = _TAG_RE.sub("", match.group(1)).strip()
-        if candidate.startswith("http"):
-            return candidate, None
-
-    return None, "The redirect service did not reveal a destination URL."
-
-
-# --------------------------------------------------------------------------- #
-# interstitial page
-# --------------------------------------------------------------------------- #
 
 _HOST_PATTERNS = (
-    ("hubcloud", re.compile(r"hubcloud\.[a-z.]+/drive/([A-Za-z0-9]{6,32})", re.I)),
-    ("filepress", re.compile(r"filepress\.[a-z.]+/file/([A-Za-z0-9]{16,32})", re.I)),
+    ("hubcloud", re.compile(r"hubcloud\.[a-z.]+/(?:drive|video)/([A-Za-z0-9]{6,32})", re.I)),
+    ("filepress", re.compile(r"(?:filepress|filebee)\.[a-z.]+/file/([A-Za-z0-9]{16,32})", re.I)),
     ("gdflix", re.compile(r"gdflix\.[a-z.]+/file/([A-Za-z0-9]{6,32})", re.I)),
     ("mega", re.compile(r"mega\.nz/file/([A-Za-z0-9_-]{8,64})#([A-Za-z0-9_-]{20,64})", re.I)),
     ("appdrive", re.compile(r"appdrive\.[a-z.]+/file/([A-Za-z0-9]{6,32})", re.I)),
@@ -551,176 +690,8 @@ def host_id_from_url(url: str) -> Tuple[Optional[str], Optional[str]]:
     return None, None
 
 
-def resolve_interstitial(token: str, timeout: int = 60) -> Dict[str, Any]:
-    """Read the interstitial page of a redirect token.
-
-    The page carries the ad shortener that guards the real links as well as
-    the host the token belongs to.  Both are returned so the caller can decide
-    how to continue.
-    """
-    if not token:
-        return {"error": "The link did not contain a redirect token."}
-    url = f"https://{ARCHIVE}/redirect/{token}"
-    try:
-        status, body, _ = http.fetch(url, timeout=timeout)
-    except Exception as exc:  # noqa: BLE001
-        return {"error": f"Could not reach the redirect service: {exc}"}
-
-    if status >= 400:
-        return {"error": f"The redirect service returned HTTP {status}."}
-
-    props: Dict[str, Any] = {}
-    match = _PROPS_RE.search(body)
-    if match:
-        raw = match.group(1).replace('\\"', '"').replace("\\'", "'")
-        try:
-            props = json.loads(raw)
-        except json.JSONDecodeError:
-            props = {}
-
-    link = props.get("link") or {}
-    host = link.get("domain") or None
-    file_id = link.get("hidden") or None
-    shortener = props.get("destination") or None
-
-    printed = None
-    for code_match in _CODE_RE.finditer(body):
-        candidate = _TAG_RE.sub("", code_match.group(1)).strip()
-        if candidate.startswith("http"):
-            printed = candidate
-            break
-
-    return {
-        "destination": printed or shortener,
-        "shortener": shortener,
-        "host": host,
-        "file_id": file_id,
-        "props": props,
-        "error": None,
-    }
-
-
-def resolve_via_browser(token: str, timeout: int = 120) -> Dict[str, Any]:
-    """Open the interstitial in a real browser and follow it to the links.
-
-    The archive sends the visitor through an ad shortener.  A browser runs the
-    shortener's own JavaScript, which is the only way to learn where the real
-    files live.  Nothing is clicked inside a verification widget: the page is
-    given the chance to verify itself.
-    """
-    from . import browser as browser_module
-
-    if not token:
-        return {"error": "The link did not contain a redirect token."}
-    if not browser_module.browser_available():
-        return {"error": "No browser is available to follow the download page."}
-
-    session = browser_module.BrowserSession(timeout_ms=timeout * 1000)
-    try:
-        session.start()
-    except browser_module.BrowserUnavailable as exc:
-        return {"error": str(exc)}
-
-    try:
-        outcome = _follow_token_in_session(session, token, timeout)
-        return outcome
-    finally:
-        session.close()
-
-
-def _follow_token_in_session(session, token: str, timeout: int) -> Dict[str, Any]:
-    """Follow one interstitial inside an open browser session."""
-    interstitial = f"https://{ARCHIVE}/redirect/{token}"
-    session.isolated_context(domain=ARCHIVE)
-    page = session.page
-    try:
-        page.goto(interstitial, wait_until="domcontentloaded", timeout=timeout * 1000)
-        page.wait_for_timeout(1500)
-        try:
-            props = page.evaluate("() => window.__PROPS__ || null")
-        except Exception:
-            props = None
-        destination = (props or {}).get("destination") if isinstance(props, dict) else None
-        if not destination:
-            destination = interstitial
-
-        page.goto(destination, wait_until="domcontentloaded", timeout=timeout * 1000)
-        deadline = time.monotonic() + timeout
-        links: List[Dict[str, Any]] = []
-        while time.monotonic() < deadline:
-            links = _page_host_links(page)
-            if links:
-                break
-            if not _same_host(page.url, destination):
-                host, file_id = host_id_from_url(page.url)
-                if host and file_id:
-                    links = [{"host": host, "file_id": file_id, "url": page.url}]
-                    break
-            page.wait_for_timeout(2000)
-        if links:
-            return {"links": links, "error": None, "final_url": page.url}
-        return {
-            "links": [],
-            "error": _shortener_problem(page),
-            "final_url": page.url,
-        }
-    except Exception as exc:  # noqa: BLE001
-        return {"error": f"The browser could not follow the download page: {exc}"}
-
-
-def _shortener_problem(page) -> str:
-    """Describe why the ad shortener did not hand out a file link."""
-    try:
-        text = page.evaluate("() => document.body ? document.body.innerText : ''") or ""
-    except Exception:
-        text = ""
-    try:
-        frames = page.evaluate(
-            "() => Array.from(document.querySelectorAll('iframe')).map(f => f.src).filter(Boolean)"
-        )
-    except Exception:
-        frames = []
-    lowered = (text or "").lower()
-    if any("challenges.cloudflare.com" in str(frame) for frame in frames or []) or (
-        "verify" in lowered or "verification" in lowered
-    ):
-        return (
-            "the ad shortener asks for a Cloudflare verification that did not "
-            "complete on its own"
-        )
-    if "just a moment" in lowered or "checking your browser" in lowered:
-        return "the ad shortener is still checking the browser"
-    return "the ad shortener did not offer a file link"
-
-
-def _page_host_links(page) -> List[Dict[str, Any]]:
-    """Collect the host links a page offers."""
-    try:
-        found = page.evaluate(
-            "() => Array.from(document.querySelectorAll('a[href]')).map(a => a.href)"
-        )
-    except Exception:
-        return []
-    links: List[Dict[str, Any]] = []
-    for link in found or []:
-        if not isinstance(link, str) or not link.startswith("http"):
-            continue
-        host, file_id = host_id_from_url(link)
-        if host and file_id:
-            links.append({"host": host, "file_id": file_id, "url": link})
-    return links
-
-
-def _same_host(first: str, second: str) -> bool:
-    def netloc(url: str) -> str:
-        match = re.match(r"https?://([^/]+)", url or "", re.I)
-        return match.group(1).lower() if match else ""
-
-    return netloc(first) == netloc(second)
-
-
-
-_HEX24_RE = re.compile(r"^[0-9a-f]{24}$", re.I)
+_FILEPRESS_ID_RE = re.compile(r"^[A-Za-z0-9]{24}$")
+_MEGA_HANDLE_LENGTHS = (22, 52)
 
 
 def validate_host_id(host: str, file_id: str) -> Optional[str]:
@@ -733,24 +704,24 @@ def validate_host_id(host: str, file_id: str) -> Optional[str]:
     if not file_id:
         return "the link carries no file id"
     key = toonworld_hosts.normalize_host(host)
-    if key == "filepress" and not _HEX24_RE.match(file_id):
+    if key == "filepress" and not _FILEPRESS_ID_RE.match(file_id):
         return (
             f"invalid FilePress id '{file_id[:28]}' - FilePress only accepts a "
-            "24 character hexadecimal object id"
+            "24 character object id"
         )
     if key == "appdrive" and len(file_id) < 6:
         return f"invalid AppDrive id '{file_id[:28]}' - AppDrive ids are at least 6 characters"
     if key == "mega":
-        handle = file_id.split("#", 1)[0].strip()
-        if "#" not in file_id:
+        handle, file_key = toonworld_hosts.split_mega_id(file_id)
+        if not file_key:
             return (
-                f"incomplete MEGA link '{handle[:28]}' - the archive stored the file "
-                "handle without its decryption key"
+                f"incomplete MEGA link '{file_id[:28]}' - a MEGA link carries the "
+                "file key after a '#', and without it the file cannot be read"
             )
-        if len(handle) < 20 or len(handle) > 64:
+        if len(handle) not in _MEGA_HANDLE_LENGTHS:
             return (
                 f"invalid MEGA handle '{handle[:28]}' ({len(handle)} chars) - "
-                "MEGA file handles are 22 characters"
+                "MEGA file handles are 22 or 52 characters"
             )
     return None
 
@@ -805,10 +776,31 @@ def resolve_appdrive(file_id: str, timeout: int = 45) -> Tuple[Optional[str], Op
     AppDrive answers with a small HTML page that performs a JavaScript
     redirect carrying a signed token; the chain is followed here.
     """
-    result = toonworld_hosts.resolve_appdrive(file_id, timeout=timeout)
-    if result.ready:
-        return result.url, None
-    return None, result.detail or "AppDrive did not return a file link"
+    if not file_id:
+        return None, "the link carries no AppDrive file id"
+    url = f"https://appdrive.life/api/download/{file_id}"
+    referer = f"https://appdrive.life/file/{file_id}"
+    for _ in range(5):
+        try:
+            status, body, headers = http.fetch(url, referer=referer, timeout=timeout)
+        except Exception as exc:  # noqa: BLE001
+            return None, f"could not reach AppDrive: {exc}"
+        if status >= 400:
+            return None, f"AppDrive returned HTTP {status}"
+        match = re.search(r"window\.location\.replace\('([^']+)'\)", body)
+        if match:
+            url = match.group(1)
+            continue
+        direct = re.search(
+            r'"(https?://[^"]+\.(?:mp4|mkv|webm|avi|m3u8|zip)[^"]*)"', body, re.I
+        ) or re.search(
+            r'(?:finalUrl|final_url|downloadUrl|download_url)\s*[:=]\s*["\'](https?://[^"\']+)',
+            body,
+        )
+        if direct:
+            return direct.group(1), None
+        return None, "AppDrive returned an advertisement page instead of a file link"
+    return None, "AppDrive redirect chain did not terminate"
 
 
 def resolve_sources(url: str, quality_id: str) -> List[Dict[str, Any]]:
@@ -838,32 +830,50 @@ def resolve_sources(url: str, quality_id: str) -> List[Dict[str, Any]]:
         expected_size = None
 
     resolved: List[Dict[str, Any]] = []
-    browser_links: Optional[Dict[str, List[Dict[str, Any]]]] = None
+    browser_links: Optional[Dict[str, Dict[str, Any]]] = None
+    destinations: Dict[str, str] = {}
+    archive_cookies: Dict[str, Dict[str, str]] = {}
+    pending: List[Dict[str, Any]] = []
+    archive = _archive_session()
 
     for source in quality.get("sources", []):
         token = source.get("token") or ""
         host = source.get("host") or ""
-        detail = ""
         destination: Optional[str] = None
+        error: Optional[str] = None
+        detail = ""
         state = "unknown"
         kind = "http"
-        extra: Dict[str, Any] = {}
-        host_known = bool(host)
 
         if source.get("direct"):
             destination = source["direct"]
             state = "ready"
             detail = "direct link from the archive"
-        elif token:
-            interstitial = resolve_interstitial(token)
-            if interstitial.get("error"):
-                detail = interstitial["error"]
+        elif host.lower() == "appdrive" and token:
+            destination, error = resolve_appdrive(token.rsplit("/", 1)[-1])
+            detail = error or ""
+        else:
+            archive.clear_cookies()
+            interstitial = resolve_interstitial(token, session=archive)
+            error = interstitial.get("error")
+            if error:
+                detail = error
             else:
                 file_id = interstitial.get("file_id")
                 host_name = host or interstitial.get("host") or ""
-                domain = interstitial.get("host") or None
-                if host_name:
-                    host_known = True
+                domain = interstitial.get("host")
+                destination_url = interstitial.get("shortener") or interstitial.get(
+                    "destination"
+                )
+                if destination_url:
+                    destinations[token] = destination_url
+                archive_cookies[token] = interstitial.get("cookies") or {}
+                if not file_id and interstitial.get("printed"):
+                    parsed_host, parsed_id = host_id_from_url(interstitial["printed"])
+                    if parsed_host and parsed_id:
+                        file_id = parsed_id
+                        host_name = host_name or parsed_host
+                        domain = domain or _host_domain(interstitial["printed"])
                 if file_id:
                     problem = validate_host_id(host_name, file_id)
                     if problem:
@@ -877,23 +887,51 @@ def resolve_sources(url: str, quality_id: str) -> List[Dict[str, Any]]:
                         state = result.state
                         detail = result.detail
                         kind = result.kind
-                        extra = result.extra
                 else:
                     detail = "the download page did not expose a file id"
 
-        if not destination and host_known:
-            if browser_links is None:
-                browser_links = _browser_links_for_sources(quality, url)
-            entry = browser_links.get(token) or {}
-            links = entry.get("links") or []
+        if destination and state == "ready" and kind != "mega":
+            status = probe_destination(destination)
+            if status.get("state") in {"missing", "blocked"}:
+                state = status["state"]
+                detail = status.get("detail") or detail
+            elif status.get("state") == "ready":
+                detail = status.get("detail") or detail
+
+        entry = {
+            "host": host,
+            "token": token,
+            "url": destination,
+            "error": None if destination else (detail or error or "no destination"),
+            "state": state,
+            "detail": detail,
+            "kind": kind,
+            "expected_size": expected_size,
+        }
+        resolved.append(entry)
+        if state != "ready" and token:
+            pending.append(entry)
+
+    if pending:
+        browser_links = _browser_links_for_sources(
+            quality,
+            url,
+            destinations=destinations,
+            archive_cookies=archive_cookies,
+        )
+        for entry in pending:
+            token = entry["token"]
+            host = entry["host"]
+            links = (browser_links.get(token) or {}).get("links") or []
             replacement = _match_browser_link(links, host, token) if links else None
             if replacement:
                 replacement_problem = validate_host_id(
                     replacement.get("host") or "", replacement.get("file_id") or ""
                 )
                 if replacement_problem:
-                    state = "missing"
-                    detail = replacement_problem
+                    entry["state"] = "missing"
+                    entry["detail"] = replacement_problem
+                    entry["error"] = replacement_problem
                 else:
                     result = toonworld_hosts.resolve(
                         replacement["host"],
@@ -901,58 +939,44 @@ def resolve_sources(url: str, quality_id: str) -> List[Dict[str, Any]]:
                         referer=url,
                         domain=_host_domain(replacement.get("url") or ""),
                     )
-                    destination = result.url
-                    state = result.state
-                    detail = result.detail
-                    kind = result.kind
-                    extra = result.extra
-            elif entry.get("error") and detail:
-                detail = f"{detail}; {entry['error']}"
-            elif entry.get("error"):
-                detail = entry["error"]
-            elif not links:
-                reason = _browser_fallback_reason()
-                if reason:
-                    detail = f"{detail}; {reason}" if detail else reason
+                    entry["url"] = result.url or entry["url"]
+                    entry["state"] = result.state
+                    entry["detail"] = result.detail
+                    entry["kind"] = result.kind
+                    entry["error"] = None if entry["url"] else entry["error"]
+            else:
+                reason = (browser_links.get(token) or {}).get("error") or (
+                    _browser_fallback_reason()
+                )
+                detail = entry["detail"]
+                entry["detail"] = (
+                    f"{detail}; {reason}" if detail and reason else (reason or detail)
+                )
+                entry["error"] = entry["detail"] or entry["error"]
 
-        if destination and state == "ready" and kind != "mega":
-            status = probe_destination(destination)
-            if status.get("state") == "missing":
-                state = "missing"
-                detail = status.get("detail") or detail
-            elif status.get("state") == "blocked":
-                state = "blocked"
-                detail = status.get("detail") or detail
-
-        resolved.append(
-            {
-                "host": host,
-                "token": token,
-                "url": destination,
-                "error": None if destination else (detail or "no destination"),
-                "state": state,
-                "detail": detail,
-                "kind": kind,
-                "extra": extra,
-                "expected_size": expected_size,
-            }
-        )
     return resolved
 
 
 def _browser_links_for_sources(
-    quality: Dict[str, Any], url: str, timeout: int = 150
+    quality: Dict[str, Any],
+    url: str,
+    timeout: int = 150,
+    destinations: Optional[Dict[str, str]] = None,
+    archive_cookies: Optional[Dict[str, Dict[str, str]]] = None,
 ) -> Dict[str, Dict[str, Any]]:
-    """Follow every interstitial in one browser session.
+    """Follow every interstitial in a browser.
 
     The archive sends one shortener link per host, so every token is opened in
-    the same browser.  The result maps a token onto the links the shortener
-    finally offered.  The answers are cached, because the shortener hands out
-    the same links for a while.
+    a browser.  A local Chromium is used when the deployment has one, otherwise
+    the links are collected through the remote Chromium service.  The result
+    maps a token onto the links the shortener finally offered.  The answers are
+    cached, because the shortener hands out the same links for a while.
     """
-    from . import browser as browser_module
-
-    tokens = [source.get("token") for source in quality.get("sources", []) if source.get("token")]
+    tokens = [
+        source.get("token")
+        for source in quality.get("sources", [])
+        if source.get("token")
+    ]
     if not tokens:
         return {}
 
@@ -966,45 +990,422 @@ def _browser_links_for_sources(
             collected[token] = cached
     if not pending:
         return collected
-    if not browser_module.browser_available():
-        return collected
 
     budget = max(30, timeout // max(1, len(pending)))
-    session = browser_module.BrowserSession(timeout_ms=budget * 1000)
-    try:
-        session.start()
-    except browser_module.BrowserUnavailable:
+    destinations = destinations or {}
+    archive_cookies = archive_cookies or {}
+
+    session = _local_browser_session(budget * 1000)
+    if session is not None:
+        with _BROWSER_LOCK:
+            for token in pending:
+                _collect_browser_links(
+                    session,
+                    token,
+                    budget,
+                    collected,
+                    destinations.get(token),
+                    archive_cookies.get(token),
+                )
         return collected
 
-    try:
-        for token in pending:
-            outcome = _follow_token_in_session(session, token, budget)
-            entry = {"links": outcome.get("links") or [], "error": outcome.get("error")}
-            collected[token] = entry
-            _cache_browser_links(token, entry)
-    finally:
-        session.close()
+    for token in pending:
+        remote = _remote_browser_session(budget * 1000)
+        if remote is None:
+            break
+        try:
+            _collect_browser_links(
+                remote,
+                token,
+                budget,
+                collected,
+                destinations.get(token),
+                archive_cookies.get(token),
+            )
+        finally:
+            remote.close()
     return collected
 
 
-_BROWSER_LINK_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
-_BROWSER_LINK_CACHE_TTL = 1800.0
+def _collect_browser_links(
+    session,
+    token: str,
+    budget: int,
+    collected: Dict[str, Dict[str, Any]],
+    destination: Optional[str] = None,
+    archive_cookies: Optional[Dict[str, str]] = None,
+) -> None:
+    """Follow one token and remember the links it offered."""
+    outcome = _follow_token_in_session(
+        session,
+        token,
+        budget,
+        destination=destination,
+        archive_cookies=archive_cookies,
+    )
+    links = outcome.get("links") or []
+    if not links:
+        links = _unlocked_links(token, archive_cookies)
+    entry = {"links": links, "error": outcome.get("error") if not links else None}
+    collected[token] = entry
+    _cache_browser_links(token, entry)
 
 
-def _cached_browser_links(token: str) -> Optional[Dict[str, Any]]:
-    """Return the links of a token when they are still fresh."""
-    entry = _BROWSER_LINK_CACHE.get(token)
-    if not entry:
+def _unlocked_links(
+    token: str, archive_cookies: Optional[Dict[str, str]] = None
+) -> List[Dict[str, Any]]:
+    """Ask the archive for the file now that the ads were passed.
+
+    A visitor that comes back with the cookies of the session that read the
+    download page is recognised, and the archive redirects to the file itself
+    instead of handing out the shortener again.
+    """
+    archive = _archive_session()
+    try:
+        archive.clear_cookies()
+        info = resolve_interstitial(token, session=archive, cookies=archive_cookies)
+    except Exception:  # noqa: BLE001
+        return []
+    if not info.get("unlocked"):
+        return []
+    host = info.get("host")
+    file_id = info.get("file_id")
+    if not host or not file_id:
+        return []
+    return [{"host": host, "file_id": file_id, "url": info.get("destination")}]
+
+
+def _local_browser_session(timeout_ms: int):
+    """Return the shared local Chromium session.
+
+    The session is kept open between resolutions: the browser profile holds
+    the clearance that a challenge handed out, and Chromium locks a profile
+    while it is open, so one session is used for the whole process.
+    """
+    from . import browser as browser_module
+
+    if not browser_module.browser_available():
         return None
-    stored_at, links = entry
-    if time.monotonic() - stored_at > _BROWSER_LINK_CACHE_TTL:
-        _BROWSER_LINK_CACHE.pop(token, None)
+    global _LOCAL_SESSION
+    with _BROWSER_LOCK:
+        if _LOCAL_SESSION is not None:
+            return _LOCAL_SESSION
+        try:
+            session = browser_module.BrowserSession(timeout_ms=timeout_ms)
+            session.start()
+        except Exception:  # noqa: BLE001
+            return None
+        _LOCAL_SESSION = session
+        return session
+
+
+def _close_local_browser_session() -> None:
+    """Close the shared browser session when the process ends."""
+    global _LOCAL_SESSION
+    with _BROWSER_LOCK:
+        session = _LOCAL_SESSION
+        _LOCAL_SESSION = None
+    if session is not None:
+        try:
+            session.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+atexit.register(_close_local_browser_session)
+
+
+def _remote_browser_session(timeout_ms: int):
+    """Open a session on the remote Chromium service, when there is one."""
+    from . import remote_browser
+
+    if not remote_browser.remote_available():
         return None
+    try:
+        session = remote_browser.RemoteBrowserSession(timeout_ms=timeout_ms)
+        session.start()
+        return session
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _follow_token_in_session(
+    session,
+    token: str,
+    timeout: int,
+    destination: Optional[str] = None,
+    archive_cookies: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    """Follow one interstitial inside an open browser session.
+
+    The interstitial itself is read over plain HTTP, which passes the check
+    the archive puts in front of it, so the browser only has to walk the ad
+    shortener the archive sends the visitor to.  The cookies the archive
+    handed out are given to the browser, because the archive recognises a
+    visitor that comes back with them.
+    """
+    interstitial = f"https://{ARCHIVE}/redirect/{token}"
+    session.isolated_context(domain=ARCHIVE)
+    page = session.page
+    try:
+        props: Any = None
+        if not destination:
+            page.goto(interstitial, wait_until="domcontentloaded", timeout=timeout * 1000)
+            page.wait_for_timeout(1500)
+            try:
+                props = page.evaluate("() => window.__PROPS__ || null")
+            except Exception:
+                props = None
+            if not isinstance(props, dict) or not props:
+                problem = _page_verification_problem(page, "the archive page")
+                if problem:
+                    return {"links": [], "error": problem, "final_url": page.url}
+        props_links = _links_from_props(props)
+        if not destination:
+            destination = (props or {}).get("destination") if isinstance(props, dict) else None
+        if not destination:
+            if props_links:
+                return {"links": props_links, "error": None, "final_url": page.url}
+            destination = interstitial
+
+        if archive_cookies:
+            try:
+                session.set_cookies(archive_cookies, ARCHIVE)
+            except Exception:
+                pass
+
+        page.goto(destination, wait_until="domcontentloaded", timeout=timeout * 1000)
+        deadline = time.monotonic() + timeout
+        links: List[Dict[str, Any]] = []
+        while time.monotonic() < deadline:
+            links = _page_host_links(page)
+            if links:
+                break
+            if not _same_host(page.url, destination):
+                host, file_id = host_id_from_url(page.url)
+                if host and file_id:
+                    links = [{"host": host, "file_id": file_id, "url": page.url}]
+                    break
+            _advance_shortener(page, deadline)
+            page.wait_for_timeout(2000)
+        for candidate in props_links:
+            if not any(
+                candidate["file_id"] == link.get("file_id") for link in links
+            ):
+                links.append(candidate)
+        if links:
+            return {"links": links, "error": None, "final_url": page.url}
+        return {
+            "links": [],
+            "error": _shortener_problem(page),
+            "final_url": page.url,
+        }
+    except Exception as exc:  # noqa: BLE001
+        return {"error": f"The browser could not follow the download page: {exc}"}
+
+
+def _links_from_props(props: Any) -> List[Dict[str, Any]]:
+    """Turn the file the interstitial names into a link candidate.
+
+    The archive hands out the id of the file together with the page it lives
+    on.  A visitor that already solved the ads gets the real id, everybody
+    else gets a placeholder, so the candidate is only a fallback.
+    """
+    if not isinstance(props, dict):
+        return []
+    link = props.get("link")
+    if not isinstance(link, dict):
+        return []
+    file_id = str(link.get("hidden") or "").strip()
+    domain = str(link.get("domain") or "").strip()
+    if not file_id or not domain:
+        return []
+    host = toonworld_hosts.normalize_host(domain)
+    if not host:
+        return []
+    return [
+        {
+            "host": host,
+            "file_id": file_id,
+            "url": f"{domain.rstrip('/')}/{file_id}",
+        }
+    ]
+
+
+def _advance_shortener(page, deadline: float) -> None:
+    """Walk the ad shortener through the steps that need no verification.
+
+    After the verification the shortener shows an article with a countdown and
+    then a button that hands out the destination.  Those steps are mechanical,
+    so the browser presses them until the destination is reached.  A
+    verification widget is never touched.
+    """
+    while time.monotonic() < deadline:
+        if _page_host_links(page):
+            return
+        if _shortener_state(page) == "captcha":
+            return
+        if not _click_next_step(page):
+            return
+        waiter = getattr(page, "wait_for_load_state", None)
+        if callable(waiter):
+            try:
+                waiter("domcontentloaded", timeout=5000)
+            except Exception:  # noqa: BLE001
+                pass
+        page.wait_for_timeout(800)
+
+
+def _shortener_state(page) -> str:
+    """Tell whether the shortener still waits for a verification."""
+    try:
+        state = page.evaluate(
+            "() => {"
+            " const marker = document.querySelector('input[name=action][value=captcha]');"
+            " if (marker) return 'captcha';"
+            " const text = document.body ? document.body.innerText.toLowerCase() : '';"
+            " if (text.includes('tick the box') || text.includes(\"check you're human\")"
+            " || text.includes('verify you are human') || text.includes('check you are human')"
+            " || text.includes('confirm you are human') || text.includes('i am not a robot')"
+            " || text.includes('human check'))"
+            " return 'captcha';"
+            " return 'open';"
+            " }"
+        )
+    except Exception:
+        return "open"
+    return str(state or "open")
+
+
+_CLICK_SCRIPT = (
+    "() => {"
+    " const pattern = /get\\s*link|continue|proceed|skip|next|download|open\\s+link|watch\\s+the\\s+ad/i;"
+    " const captcha = /captcha|turnstile|recaptcha|hcaptcha/i;"
+    " const blocked = node => {"
+    "   const marker = ((node.id || '') + ' ' + (node.className || '') + ' '"
+    "     + (node.getAttribute('name') || '') + ' ' + (node.getAttribute('value') || ''))"
+    "     .toLowerCase();"
+    "   if (captcha.test(marker)) return true;"
+    "   let parent = node.parentElement;"
+    "   let depth = 0;"
+    "   while (parent && depth < 3) {"
+    "     const name = (parent.tagName || '').toLowerCase();"
+    "     if (name === 'body' || name === 'html') break;"
+    "     const info = ((parent.id || '') + ' ' + (parent.className || '') + ' '"
+    "       + (parent.getAttribute('name') || '')).toLowerCase();"
+    "     if (captcha.test(info)) return true;"
+    "     parent = parent.parentElement;"
+    "     depth += 1;"
+    "   }"
+    "   return false;"
+    " };"
+    " const roots = [document];"
+    " for (const frame of Array.from(document.querySelectorAll('iframe'))) {"
+    "   try { if (frame.contentDocument) roots.push(frame.contentDocument); } catch (err) {}"
+    " }"
+    " for (const root of roots) {"
+    "   const nodes = Array.from(root.querySelectorAll("
+    "     'button, a, input[type=submit], input[type=button], [role=button], .btn'));"
+    "   for (const node of nodes) {"
+    "     if (blocked(node)) continue;"
+    "     const href = (node.getAttribute('href') || '').toLowerCase();"
+    "     if (/\\.(mp4|mkv|webm|avi|m3u8|mov|zip|rar)(\\?|#|$)/.test(href)) continue;"
+    "     const text = (node.innerText || node.value || node.textContent || '').trim();"
+    "     if (!text || text.length > 60) continue;"
+    "     if (!pattern.test(text)) continue;"
+    "     node.click();"
+    "     return true;"
+    "   }"
+    " }"
+    " return false;"
+    "}"
+)
+
+
+def _click_next_step(page) -> bool:
+    """Press the button that moves the shortener one step further."""
+    try:
+        clicked = page.evaluate(_CLICK_SCRIPT)
+    except Exception:
+        return False
+    return bool(clicked)
+
+
+def _verification_message(subject: str) -> str:
+    """Explain that a verification has to be cleared by a person, once."""
+    from .. import config
+
+    return (
+        f"{subject} asks for a Cloudflare verification; clear it once in the "
+        f"browser profile ({config.BROWSER_PROFILE_DIR}) and the download of "
+        "this episode works on its own afterwards"
+    )
+
+
+def _page_verification_problem(page, subject: str) -> Optional[str]:
+    """Report a Cloudflare verification that did not finish on its own."""
+    try:
+        text = page.evaluate("() => document.body ? document.body.innerText : ''") or ""
+    except Exception:
+        text = ""
+    lowered = (text or "").lower()
+    if (
+        "performing security verification" in lowered
+        or "just a moment" in lowered
+        or "checking your browser" in lowered
+    ):
+        return _verification_message(subject)
+    return None
+
+
+def _shortener_problem(page) -> str:
+    """Describe why the ad shortener did not hand out a file link."""
+    if _shortener_state(page) == "captcha":
+        return _verification_message("the ad shortener")
+    try:
+        text = page.evaluate("() => document.body ? document.body.innerText : ''") or ""
+    except Exception:
+        text = ""
+    try:
+        frames = page.evaluate(
+            "() => Array.from(document.querySelectorAll('iframe')).map(f => f.src).filter(Boolean)"
+        )
+    except Exception:
+        frames = []
+    lowered = (text or "").lower()
+    if any("challenges.cloudflare.com" in str(frame) for frame in frames or []) or (
+        "verify" in lowered or "verification" in lowered
+    ):
+        return _verification_message("the ad shortener")
+    if "just a moment" in lowered or "checking your browser" in lowered:
+        return "the ad shortener is still checking the browser"
+    return "the ad shortener did not offer a file link"
+
+
+def _page_host_links(page) -> List[Dict[str, Any]]:
+    """Collect the host links a page offers."""
+    try:
+        found = page.evaluate(
+            "() => Array.from(document.querySelectorAll('a[href]')).map(a => a.href)"
+        )
+    except Exception:
+        return []
+    links: List[Dict[str, Any]] = []
+    for link in found or []:
+        if not isinstance(link, str) or not link.startswith("http"):
+            continue
+        host, file_id = host_id_from_url(link)
+        if host and file_id:
+            links.append({"host": host, "file_id": file_id, "url": link})
     return links
 
 
-def _cache_browser_links(token: str, links: Dict[str, Any]) -> None:
-    _BROWSER_LINK_CACHE[token] = (time.monotonic(), dict(links))
+def _same_host(first: str, second: str) -> bool:
+    def netloc(url: str) -> str:
+        match = re.match(r"https?://([^/]+)", url or "", re.I)
+        return match.group(1).lower() if match else ""
+
+    return netloc(first) == netloc(second)
 
 
 def _host_domain(url: str) -> Optional[str]:
@@ -1016,8 +1417,11 @@ def _host_domain(url: str) -> Optional[str]:
 def _browser_fallback_reason() -> str:
     """Explain why the browser fallback could not run."""
     from . import browser as browser_module
+    from . import remote_browser
 
     if not browser_module.browser_available():
+        if remote_browser.remote_available():
+            return "the remote browser could not open a session"
         return (
             "the browser fallback is not available on this deployment, "
             "so the file id could not be picked up from the rendered page"
@@ -1034,4 +1438,81 @@ def _match_browser_link(
         if toonworld_hosts.normalize_host(link.get("host") or "") == wanted:
             return link
     return links[0] if len(links) == 1 else None
+
+
+_BROWSER_LINK_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+_LINK_CACHE_TTL = 12 * 3600.0
+_LINK_CACHE_ERROR_TTL = 600.0
+_LINK_CACHE_LOCK = threading.Lock()
+
+
+def _link_cache_path():
+    """Return the file that keeps the links that were already resolved."""
+    from .. import config
+
+    return config.DATA_DIR / "toonworld-links.json"
+
+
+def _load_link_cache() -> None:
+    """Read the links that were resolved by an earlier run."""
+    if _BROWSER_LINK_CACHE:
+        return
+    try:
+        raw = json.loads(_link_cache_path().read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return
+    if not isinstance(raw, dict):
+        return
+    for token, entry in raw.items():
+        if not isinstance(entry, dict):
+            continue
+        links = entry.get("links")
+        if isinstance(links, list):
+            links = {"links": links, "error": entry.get("error")}
+        if not isinstance(links, dict):
+            continue
+        try:
+            stored_at = float(entry.get("stored_at") or 0)
+        except (TypeError, ValueError):
+            continue
+        _BROWSER_LINK_CACHE[str(token)] = (stored_at, links)
+
+
+def _save_link_cache() -> None:
+    """Write the resolved links to disk."""
+    payload = {
+        token: {"stored_at": stored_at, **entry}
+        for token, (stored_at, entry) in _BROWSER_LINK_CACHE.items()
+    }
+    try:
+        path = _link_cache_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name(path.name + ".tmp")
+        temporary.write_text(json.dumps(payload), encoding="utf-8")
+        temporary.replace(path)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _cached_browser_links(token: str) -> Optional[Dict[str, Any]]:
+    """Return the links of a token when they are still fresh."""
+    with _LINK_CACHE_LOCK:
+        _load_link_cache()
+        entry = _BROWSER_LINK_CACHE.get(token)
+        if not entry:
+            return None
+        stored_at, links = entry
+        ttl = _LINK_CACHE_TTL if links.get("links") else _LINK_CACHE_ERROR_TTL
+        if time.time() - stored_at > ttl:
+            _BROWSER_LINK_CACHE.pop(token, None)
+            return None
+        return links
+
+
+def _cache_browser_links(token: str, links: Dict[str, Any]) -> None:
+    """Remember the links of a token, also for the next run."""
+    with _LINK_CACHE_LOCK:
+        _load_link_cache()
+        _BROWSER_LINK_CACHE[token] = (time.time(), dict(links))
+        _save_link_cache()
 

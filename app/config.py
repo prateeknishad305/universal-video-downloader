@@ -45,7 +45,12 @@ TELEGRAM_ALLOWED_CHATS = {
     for item in (os.environ.get("TELEGRAM_ALLOWED_CHATS") or "").split(",")
     if item.strip()
 }
-TELEGRAM_MAX_UPLOAD_MB = int(os.environ.get("TELEGRAM_MAX_UPLOAD_MB") or "50")
+# Base URL of a self-hosted Bot API server (for example http://127.0.0.1:8081).
+# A local server accepts files of 2 GB, the hosted one only 50 MB.
+TELEGRAM_API_BASE = (os.environ.get("TELEGRAM_API_BASE") or "").strip().rstrip("/")
+TELEGRAM_MAX_UPLOAD_MB = int(
+    os.environ.get("TELEGRAM_MAX_UPLOAD_MB") or ("2000" if TELEGRAM_API_BASE else "50")
+)
 
 # Public base URL of this instance (used in Telegram messages).
 PUBLIC_URL = (os.environ.get("PUBLIC_URL") or "").strip().rstrip("/")
@@ -71,6 +76,18 @@ BROWSER_TIMEOUT_MS = int(os.environ.get("UVD_BROWSER_TIMEOUT_MS", "45000"))
 BROWSER_PROFILE_DIR = Path(
     os.environ.get("UVD_BROWSER_PROFILE") or (DATA_DIR / "browser-profile")
 ).resolve()
+
+# Remote Chromium (Playwright REST API).  A deployment without a local
+# Chromium can borrow one from a remote service that speaks the same API.
+REMOTE_BROWSER_URL = (os.environ.get("UVD_REMOTE_BROWSER_URL") or "").strip().rstrip("/")
+REMOTE_BROWSER_TOKEN = (os.environ.get("UVD_REMOTE_BROWSER_TOKEN") or "").strip() or None
+REMOTE_BROWSER_TIMEOUT_MS = int(os.environ.get("UVD_REMOTE_BROWSER_TIMEOUT_MS", "60000"))
+
+# Rare Toons India (rareanimes.foo) catalogue.  The site publishes its posts
+# through the WordPress REST API, so only the base URL is configurable.
+RARETOON_API_BASE = (
+    os.environ.get("UVD_RARETOON_API_BASE") or "https://www.rareanimes.foo/wp-json/wp/v2"
+).strip().rstrip("/")
 
 # A downloaded file smaller than this is treated as a placeholder instead of
 # the requested media.  ffprobe checks the content on top of that.

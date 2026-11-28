@@ -41,17 +41,25 @@ function escapeHtml(str) {
   ));
 }
 
+const TOAST_ICON = {
+  info: '💡',
+  ok: '✅',
+  error: '❌',
+  warn: '⚠️',
+};
+
 function toast(message, kind = 'info') {
   const el = document.createElement('div');
   el.className = `toast ${kind}`;
-  el.innerHTML = `<span class="toast-dot"></span><span>${escapeHtml(message)}</span>`;
+  const icon = TOAST_ICON[kind] || TOAST_ICON.info;
+  el.innerHTML = `<span class="toast-icon">${icon}</span><span>${escapeHtml(message)}</span>`;
   $('#toasts').appendChild(el);
   setTimeout(() => {
-    el.style.transition = 'opacity .3s, transform .3s';
+    el.style.transition = 'opacity .25s, transform .25s';
     el.style.opacity = '0';
     el.style.transform = 'translateY(6px)';
-    setTimeout(() => el.remove(), 320);
-  }, 4200);
+    setTimeout(() => el.remove(), 260);
+  }, 3600);
 }
 
 async function api(path, options = {}) {
@@ -59,11 +67,20 @@ async function api(path, options = {}) {
   if (options.body && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
   if (API.token) headers['X-API-Token'] = API.token;
 
-  const response = await fetch(path, { ...options, headers });
+  let response;
+  try {
+    response = await fetch(path, { ...options, headers });
+  } catch (err) {
+    throw new Error('The server did not answer. Check that the backend is reachable.');
+  }
+
   let data = null;
   try { data = await response.json(); } catch (_) { /* non-JSON body */ }
 
   if (!response.ok) {
+    if (response.status === 401) {
+      throw new Error('This server needs an API token. Open the page with ?token=YOUR_TOKEN.');
+    }
     const detail = (data && (data.detail || data.message)) || `Request failed (${response.status})`;
     throw new Error(typeof detail === 'string' ? detail : JSON.stringify(detail));
   }
@@ -74,6 +91,7 @@ async function api(path, options = {}) {
 
 const state = {
   analysis: null,
+  qualityId: 'best',
   jobs: new Map(),
   sources: new Map(),   // jobId -> EventSource
 };
@@ -146,25 +164,29 @@ async function analyzeUrl() {
 
 /* ---------------------------------------------------------- render media -- */
 
-function qualityOptions(qualities) {
+function qualityChips(qualities) {
   const video = qualities.filter((q) => q.kind !== 'audio');
   const audio = qualities.filter((q) => q.kind === 'audio');
   let html = '';
   if (video.length) {
-    html += '<optgroup label="Video">';
+    html += '<div class="chip-group"><span class="chip-group-label">🎬 Video</span><div class="chip-row">';
     for (const q of video) {
-      const size = q.size ? ` · ~${formatBytes(q.size)}` : '';
-      html += `<option value="${escapeHtml(q.id)}">${escapeHtml(q.label)}${escapeHtml(size)}</option>`;
+      const size = q.size ? ` · ${formatBytes(q.size)}` : '';
+      html += `<button type="button" class="quality-chip" data-quality="${escapeHtml(q.id)}">
+        <span class="chip-title">${escapeHtml(q.label)}</span><span class="chip-size">${escapeHtml(size.replace(/^ · /, ''))}</span>
+      </button>`;
     }
-    html += '</optgroup>';
+    html += '</div></div>';
   }
   if (audio.length) {
-    html += '<optgroup label="Audio only">';
+    html += '<div class="chip-group"><span class="chip-group-label">🎧 Audio only</span><div class="chip-row">';
     for (const q of audio) {
-      const size = q.size ? ` · ~${formatBytes(q.size)}` : '';
-      html += `<option value="${escapeHtml(q.id)}">${escapeHtml(q.label)}${escapeHtml(size)}</option>`;
+      const size = q.size ? ` · ${formatBytes(q.size)}` : '';
+      html += `<button type="button" class="quality-chip" data-quality="${escapeHtml(q.id)}">
+        <span class="chip-title">${escapeHtml(q.label)}</span><span class="chip-size">${escapeHtml(size.replace(/^ · /, ''))}</span>
+      </button>`;
     }
-    html += '</optgroup>';
+    html += '</div></div>';
   }
   return html;
 }
@@ -180,12 +202,15 @@ function renderAnalysis(analysis) {
   if (analysis.extractor) badges.push(`<span class="badge accent">${escapeHtml(analysis.extractor)}</span>`);
   if (analysis.uploader) badges.push(`<span class="badge">${escapeHtml(analysis.uploader)}</span>`);
   if (analysis.duration) badges.push(`<span class="badge">${formatDuration(analysis.duration)}</span>`);
-  if (analysis.is_live) badges.push('<span class="badge live">LIVE</span>');
-  badges.push(`<span class="badge">${analysis.formats.length} formats</span>`);
+  if (analysis.is_live) badges.push('<span class="badge live">🔴 LIVE</span>');
+  badges.push(`<span class="badge">📦 ${analysis.formats.length} formats</span>`);
 
   const thumb = analysis.thumbnail
     ? `<img src="${escapeHtml(analysis.thumbnail)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">`
     : '';
+
+  const qualities = analysis.qualities || [];
+  state.qualityId = qualities.length ? qualities[0].id : 'best';
 
   results.innerHTML = `
     <div class="panel media-card">
@@ -197,26 +222,35 @@ function renderAnalysis(analysis) {
         </div>
       </div>
       <div class="download-controls">
-        <div class="control">
-          <label for="qualitySelect">Quality</label>
-          <select id="qualitySelect">${qualityOptions(analysis.qualities)}</select>
-          <span class="size-note" id="qualityNote">${escapeHtml(analysis.qualities[0]?.hint || '')}</span>
+        <div class="control control-grow">
+          <label>⚡ Quality</label>
+          ${qualityChips(qualities)}
+          <span class="size-note" id="qualityNote">${escapeHtml(qualities[0]?.hint || '')}</span>
         </div>
         <label class="check"><input type="checkbox" id="subsToggle" /> Embed subtitles</label>
-        <button class="primary-btn" id="downloadBtn" type="button">Download</button>
+        <button class="primary-btn" id="downloadBtn" type="button">⬇️ Download</button>
       </div>
     </div>`;
 
-  const select = $('#qualitySelect');
   const note = $('#qualityNote');
-  select.addEventListener('change', () => {
-    const chosen = analysis.qualities.find((q) => q.id === select.value);
-    note.textContent = chosen ? chosen.hint : '';
+  const chips = $$('.quality-chip', results);
+  const markChip = () => {
+    chips.forEach((chip) => chip.classList.toggle('active', chip.dataset.quality === state.qualityId));
+  };
+  markChip();
+
+  chips.forEach((chip) => {
+    chip.addEventListener('click', () => {
+      state.qualityId = chip.dataset.quality;
+      const chosen = qualities.find((q) => q.id === state.qualityId);
+      if (note) note.textContent = chosen ? chosen.hint || '' : '';
+      markChip();
+    });
   });
 
   $('#downloadBtn').addEventListener('click', async () => {
-    const qualityId = select.value;
-    const chosen = analysis.qualities.find((q) => q.id === qualityId) || {};
+    const qualityId = state.qualityId;
+    const chosen = qualities.find((q) => q.id === qualityId) || {};
     const mode = chosen.kind === 'audio' ? 'audio' : 'video';
     await startDownload({
       url: analysis.webpage_url || analysis.url,
@@ -450,17 +484,66 @@ async function pollJob(jobId) {
 
 /* ------------------------------------------------------------ render jobs -- */
 
+const STATUS_ICON = {
+  queued: '⏳',
+  downloading: '⬇️',
+  processing: '⚙️',
+  completed: '✅',
+  error: '❌',
+  cancelled: '🚫',
+};
+
+const STAGE_ICON = {
+  'analyzing': '🔎',
+  'analyse': '🔎',
+  'resolving': '🧩',
+  'resolve': '🧩',
+  'preparing': '🛠️',
+  'prepare': '🛠️',
+  'extracting': '🎞️',
+  'extract': '🎞️',
+  'merging': '🧬',
+  'merge': '🧬',
+  'converting': '🎚️',
+  'convert': '🎚️',
+  'uploading': '⬆️',
+  'upload': '⬆️',
+  'finished': '🎉',
+  'done': '🎉',
+  'cancelled': '🚫',
+  'canceled': '🚫',
+  'failed': '❌',
+  'error': '❌',
+};
+
+function stageLabel(job) {
+  const raw = (job.stage || job.status || '').trim();
+  const key = raw.toLowerCase();
+  const icon = STAGE_ICON[key] || STATUS_ICON[job.status] || '•';
+  const text = raw ? raw.charAt(0).toUpperCase() + raw.slice(1) : (job.status || '');
+  return `${icon} ${text}`;
+}
+
 function jobStats(job) {
   if (job.status === 'downloading') {
     return [
-      `${formatBytes(job.downloaded_bytes)} / ${formatBytes(job.total_bytes)}`,
-      `${job.speed ? `${formatBytes(job.speed)}/s` : '—'} · ETA ${formatEta(job.eta)}`,
+      `⬇️ ${formatBytes(job.downloaded_bytes)} / ${formatBytes(job.total_bytes)}`,
+      `⚡ ${job.speed ? `${formatBytes(job.speed)}/s` : '—'} · ETA ${formatEta(job.eta)}`,
     ];
   }
   if (job.status === 'completed') {
-    return [job.filename || 'finished', 'completed'];
+    return [`💾 ${job.filename || 'finished'}`, '✅ Completed'];
   }
-  return [job.quality_label || '', job.status];
+  if (job.status === 'processing') {
+    return [`${STATUS_ICON.processing} ${job.quality_label || 'processing'}`, '⚙️ Processing'];
+  }
+  if (job.status === 'cancelled') {
+    return [`${STATUS_ICON.cancelled} ${job.quality_label || ''}`.trim(), '🚫 Cancelled'];
+  }
+  if (job.status === 'error') {
+    return [`${STATUS_ICON.error} ${job.quality_label || ''}`.trim(), '❌ Failed'];
+  }
+  return [`⏳ ${job.quality_label || ''}`.trim(), '⏳ Queued'];
 }
 
 function jobCard(job) {
@@ -491,15 +574,18 @@ function jobCard(job) {
       Save to device
     </button>` : '';
 
-  const error = job.error ? `<div class="job-error">${escapeHtml(job.error)}</div>` : '';
+  const error = job.error ? `<div class="job-error">❌ ${escapeHtml(job.error)}</div>` : '';
+
+  const busy = ['queued', 'downloading', 'processing'].includes(job.status);
+  const indeterminate = job.status === 'processing' || (job.status === 'downloading' && !job.total_bytes);
 
   return `
-    <div class="job ${job.status}" data-job="${job.id}" data-status="${job.status}">
+    <div class="job ${job.status} ${indeterminate ? 'indeterminate' : ''}" data-job="${job.id}" data-status="${job.status}">
       <div class="job-head">
         ${thumb}
         <div class="job-info">
           <div class="job-title">${escapeHtml(job.title)}</div>
-          <div class="job-stage">${escapeHtml(job.stage || job.status)}</div>
+          <div class="job-stage">${escapeHtml(stageLabel(job))}</div>
         </div>
         <div class="job-actions">${actions.join('')}</div>
       </div>
@@ -507,6 +593,7 @@ function jobCard(job) {
       <div class="job-stats"><span>${escapeHtml(stats[0])}</span><span>${escapeHtml(stats[1])}</span></div>
       ${error}
       ${saveBtn}
+      ${busy ? '<div class="job-pulse" aria-hidden="true"></div>' : ''}
     </div>`;
 }
 
@@ -515,7 +602,7 @@ function jobCard(job) {
 // stays the same only the few text nodes and the bar width are touched.
 function updateJobCard(node, job) {
   const stage = node.querySelector('.job-stage');
-  if (stage) stage.textContent = job.stage || job.status;
+  if (stage) stage.textContent = stageLabel(job);
 
   const bar = node.querySelector('.progress-bar');
   if (bar) bar.style.width = `${Math.max(2, job.progress)}%`;
@@ -527,8 +614,8 @@ function updateJobCard(node, job) {
 
   const errorNode = node.querySelector('.job-error');
   if (job.error) {
-    if (errorNode) errorNode.textContent = job.error;
-    else node.insertAdjacentHTML('beforeend', `<div class="job-error">${escapeHtml(job.error)}</div>`);
+    if (errorNode) errorNode.textContent = `❌ ${job.error}`;
+    else node.insertAdjacentHTML('beforeend', `<div class="job-error">❌ ${escapeHtml(job.error)}</div>`);
   }
 }
 
@@ -663,6 +750,103 @@ function renderSites(filter = '') {
   if (empty) empty.hidden = visible > 0;
 }
 
+/* -------------------------------------------------------- raretoon browse -- */
+
+const SOURCE_LABEL = {
+  raretoon: 'RareToon',
+  toonworld: 'ToonWorld',
+  multimovies: 'MultiMovies',
+};
+
+function catalogueRow(item) {
+  const thumb = item.thumbnail
+    ? `<img class="cat-thumb" src="${escapeHtml(item.thumbnail)}" alt="" loading="lazy" decoding="async" onerror="this.style.visibility='hidden'">`
+    : '<div class="cat-thumb"></div>';
+  const episodes = item.episodes ? `🎞️ ${item.episodes} episodes` : '🎬 episode list';
+  return `
+    <button type="button" class="cat-item" data-url="${escapeHtml(item.url)}">
+      ${thumb}
+      <span class="cat-info">
+        <span class="cat-title">${escapeHtml(item.title)}</span>
+        <span class="cat-sub">${escapeHtml(episodes)}</span>
+      </span>
+      <span class="cat-go">⬇️</span>
+    </button>`;
+}
+
+async function searchCatalogue(term) {
+  const list = $('#catalogueList');
+  const query = term.trim();
+  if (!query) {
+    list.innerHTML = '<p class="catalogue-note">Type a title to search rareanimes.foo.</p>';
+    return;
+  }
+  list.innerHTML = '<p class="catalogue-note">🔎 Searching the Rare Toons catalogue...</p>';
+  try {
+    const data = await api(`/api/catalogue/search?site=raretoon&q=${encodeURIComponent(query)}`);
+    const results = data.results || [];
+    if (!results.length) {
+      list.innerHTML = '<p class="catalogue-note">😕 Nothing matched that title.</p>';
+      return;
+    }
+    list.innerHTML = results.map(catalogueRow).join('');
+  } catch (err) {
+    list.innerHTML = `<p class="catalogue-note error">❌ ${escapeHtml(err.message)}</p>`;
+  }
+}
+
+function openCatalogue(source) {
+  if (source !== 'raretoon') {
+    toast(`${SOURCE_LABEL[source] || source} needs a direct link - paste it in the box above.`, 'info');
+    $('#urlInput').focus();
+    return;
+  }
+  $('#catalogueModal').hidden = false;
+  const input = $('#catalogueSearch');
+  input.value = '';
+  $('#catalogueList').innerHTML = '<p class="catalogue-note">Type a title to search rareanimes.foo.</p>';
+  input.focus();
+}
+
+function bindCatalogue() {
+  const modal = $('#catalogueModal');
+  $('#closeCatalogueBtn').addEventListener('click', () => { modal.hidden = true; });
+  modal.addEventListener('click', (event) => {
+    if (event.target === modal) modal.hidden = true;
+  });
+
+  let timer = null;
+  $('#catalogueSearch').addEventListener('input', (event) => {
+    const value = event.target.value;
+    clearTimeout(timer);
+    if (!value.trim()) {
+      $('#catalogueList').innerHTML = '<p class="catalogue-note">Type a title to search rareanimes.foo.</p>';
+      return;
+    }
+    timer = setTimeout(() => searchCatalogue(value), 450);
+  });
+
+  $('#catalogueSearch').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      clearTimeout(timer);
+      searchCatalogue(event.target.value);
+    }
+  });
+
+  $('#catalogueList').addEventListener('click', async (event) => {
+    const item = event.target.closest('.cat-item');
+    if (!item) return;
+    const url = item.dataset.url;
+    modal.hidden = true;
+    $('#urlInput').value = url;
+    await analyzeUrl();
+  });
+
+  $$('.source-chip').forEach((chip) => {
+    chip.addEventListener('click', () => openCatalogue(chip.dataset.source));
+  });
+}
+
 /* ------------------------------------------------------------------ init -- */
 
 function init() {
@@ -723,8 +907,13 @@ function init() {
     siteFilterTimer = setTimeout(() => renderSites(value), 120);
   });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') $('#sitesModal').hidden = true;
+    if (e.key === 'Escape') {
+      $('#sitesModal').hidden = true;
+      $('#catalogueModal').hidden = true;
+    }
   });
+
+  bindCatalogue();
 
   loadHealth();
   loadSites();

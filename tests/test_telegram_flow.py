@@ -28,15 +28,18 @@ class FakeMessage:
         self.documents: list[str] = []
         self.videos: list[str] = []
         self.markup = None
+        self.markups: list = []
 
     async def reply_text(self, text, reply_markup=None, **kwargs):
         self.replies.append(text)
         self.markup = reply_markup
+        self.markups.append(reply_markup)
         return self
 
     async def edit_text(self, text, reply_markup=None, **kwargs):
         self.edits.append(text)
         self.markup = reply_markup
+        self.markups.append(reply_markup)
         return self
 
     async def reply_document(self, document=None, caption=None, **kwargs):
@@ -106,6 +109,8 @@ def bot(monkeypatch, tmp_path):
 
     monkeypatch.setattr(manager, "analyse", fake_analyse)
     monkeypatch.setattr("app.telegram_bot.config.TELEGRAM_ALLOWED_CHATS", set())
+    monkeypatch.setattr("app.config.DOWNLOAD_DIR", tmp_path / "downloads")
+    (tmp_path / "downloads").mkdir(parents=True, exist_ok=True)
     return telegram_bot.TelegramDownloadBot(manager), manager
 
 
@@ -156,7 +161,7 @@ def test_quality_button_starts_a_download_and_uploads_the_file(bot, monkeypatch,
     assert any("Starting download" in edit for edit in query.edits)
     # progress is written into the message that the callback returned
     assert any("Done" in edit for edit in query.message.edits)
-    assert query.message.edits[-1] == "Sent."
+    assert query.message.edits[-1] == "✅ Sent."
     assert len(query.message.videos) == 1
     assert query.message.videos[0].endswith(".mp4")
 
@@ -181,3 +186,167 @@ def test_history_command_lists_recorded_jobs(bot):
 
     assert update.effective_message.replies
     assert "Earlier download" in update.effective_message.replies[0]
+
+
+def test_a_plain_link_is_handled_without_any_command(bot):
+    """A pasted link is the normal way to use the bot."""
+    telegram, _ = bot
+    update = FakeUpdate("https://archive.toonworld4all.me/episode/naruto-shippuden-1x373")
+
+    asyncio.run(telegram.on_message(update, None))
+
+    assert update.effective_message.edits
+    assert "Pick a quality" in update.effective_message.edits[-1]
+
+
+def test_a_message_without_a_link_is_ignored(bot):
+    telegram, _ = bot
+    update = FakeUpdate("hello there")
+
+    asyncio.run(telegram.on_message(update, None))
+
+    assert not update.effective_message.edits
+    assert not update.effective_message.replies
+
+
+def test_progress_message_carries_the_job_id_and_a_cancel_button(bot, monkeypatch):
+    telegram, manager = bot
+
+    def fake_download(url, *, outtmpl, selector, mode="video", subtitles=False,
+                      on_progress=None, on_log=None, should_cancel=None):
+        target = Path(outtmpl.replace(".%(ext)s", ".mp4"))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"video-bytes")
+        return target
+
+    monkeypatch.setattr("app.jobs.download_media", fake_download)
+
+    update = FakeUpdate("https://archive.toonworld4all.me/episode/naruto-shippuden-1x373")
+    asyncio.run(telegram.on_message(update, None))
+    callback_data = update.effective_message.markup.inline_keyboard[0][0].callback_data
+
+    query = FakeQuery(callback_data)
+    update.callback_query = query
+
+    asyncio.run(telegram.on_quality(update, None))
+
+    progress_lines = [edit for edit in query.message.edits if "Job id" in edit]
+    assert progress_lines, "the progress message must show the job id"
+    job_id = manager.all()[0].id
+    assert job_id in progress_lines[0]
+    cancel_markups = [
+        markup
+        for markup in query.message.markups
+        if markup is not None
+        and "cancel" in markup.inline_keyboard[0][0].callback_data
+    ]
+    assert cancel_markups, "a cancel button must be offered while the job runs"
+
+
+def test_a_matroska_file_is_sent_as_a_document(bot, monkeypatch):
+    telegram, manager = bot
+
+    def fake_download(url, *, outtmpl, selector, mode="video", subtitles=False,
+                      on_progress=None, on_log=None, should_cancel=None):
+        target = Path(outtmpl.replace(".%(ext)s", ".mkv"))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"video-bytes")
+        return target
+
+    monkeypatch.setattr("app.jobs.download_media", fake_download)
+
+    update = FakeUpdate("https://archive.toonworld4all.me/episode/naruto-shippuden-1x373")
+    asyncio.run(telegram.on_message(update, None))
+    callback_data = update.effective_message.markup.inline_keyboard[0][0].callback_data
+
+    query = FakeQuery(callback_data)
+    update.callback_query = query
+
+    asyncio.run(telegram.on_quality(update, None))
+
+    assert not query.message.videos
+    assert len(query.message.documents) == 1
+    assert query.message.documents[0].endswith(".mkv")
+
+
+def test_a_file_above_the_upload_limit_is_reported_with_a_link(bot, monkeypatch, tmp_path):
+    telegram, manager = bot
+    telegram.web_url = "https://downloader.example"
+
+    def fake_download(url, *, outtmpl, selector, mode="video", subtitles=False,
+                      on_progress=None, on_log=None, should_cancel=None):
+        target = Path(outtmpl.replace(".%(ext)s", ".mp4"))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"video-bytes")
+        if on_progress:
+            on_progress({"downloaded_bytes": 10, "total_bytes": 10, "speed": 10.0, "eta": 0})
+        return target
+
+    monkeypatch.setattr("app.jobs.download_media", fake_download)
+    monkeypatch.setattr("app.telegram_bot.config.TELEGRAM_MAX_UPLOAD_MB", 0)
+
+    update = FakeUpdate("https://archive.toonworld4all.me/episode/naruto-shippuden-1x373")
+    asyncio.run(telegram.on_message(update, None))
+    callback_data = update.effective_message.markup.inline_keyboard[0][0].callback_data
+
+    query = FakeQuery(callback_data)
+    update.callback_query = query
+
+    asyncio.run(telegram.on_quality(update, None))
+
+    assert not query.message.videos
+    assert not query.message.documents
+    assert any("larger than" in edit for edit in query.message.edits)
+    assert any("downloader.example" in edit for edit in query.message.edits)
+
+
+def test_episode_buttons_page_through_a_long_series(bot):
+    telegram, _ = bot
+    analysis = dict(ANALYSIS)
+    analysis["kind"] = "playlist"
+    analysis["entries"] = [
+        {"id": f"e{index}", "title": f"Episode {index}", "url": f"https://x/episode/{index}"}
+        for index in range(25)
+    ]
+
+    rows = telegram_bot.build_episode_buttons(analysis, "plan123")
+    assert len(rows) == 11
+    assert "More" in rows[-1][0]["text"]
+
+    rows = telegram_bot.build_episode_buttons(analysis, "plan123", offset=10)
+    assert rows[0][0]["data"] == "ep|10|plan123"
+
+
+def test_raretoon_command_offers_catalogue_results(bot, monkeypatch):
+    telegram, _ = bot
+
+    from app.sources import raretoon
+
+    monkeypatch.setattr(
+        raretoon,
+        "search",
+        lambda term, page=1, per_page=20, timeout=45: {
+            "query": term,
+            "page": page,
+            "count": 1,
+            "results": [
+                {
+                    "id": 1,
+                    "slug": "one-piece",
+                    "title": "One Piece",
+                    "url": "https://www.rareanimes.foo/one-piece/",
+                    "episodes": 10,
+                    "thumbnail": None,
+                }
+            ],
+        },
+    )
+
+    class FakeContext:
+        args = ["one", "piece"]
+
+    update = FakeUpdate("/raretoon one piece")
+    asyncio.run(telegram.on_raretoon(update, FakeContext()))
+
+    assert update.effective_message.edits
+    assert "One Piece" in update.effective_message.markup.inline_keyboard[0][0].text
