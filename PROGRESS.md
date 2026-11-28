@@ -333,3 +333,51 @@ the download refuses to hand over a placeholder file.
   is now built with `ImpersonateTarget.from_str`.
 - The finished file is checked against the size the archive announced, so a
   truncated host answer cannot pass as the episode.
+
+## 2026-11-28 - merge with the upstream tree and push
+
+### Merge
+
+- The branch was rebased onto the new `origin/main` (`688b49b`). The only
+  conflicts were `README.md` and `app/sources/toonworld.py`.
+- `app/sources/toonworld.py` keeps the local resolver (browser route, paced
+  archive session, two pass resolution, link cache) and takes the upstream
+  redirect token links with `_REDIRECT_HREF_RE` as a fallback of
+  `probe_show`.
+- `README.md` keeps the upstream text (hosting on Render, browser
+  requirements, the full settings table) and adds the Rare Toons, the
+  catalogue route and the Telegram notes on top.
+- `app/jobs.py` now has both trims: the upstream `_trim_jobs` bounds the
+  whole queue, the local `_prune_finished` bounds the finished jobs, the
+  disk guard and the cancel/delete behaviour stay as they are.
+
+### Endpoints
+
+- `GET /api/catalogue/search?site=raretoon&q=<title>` - the Rare Toons
+  catalogue, it answers 400 for an unknown site and an empty list for an
+  empty query.
+
+### Modules
+
+- `app/sources/raretoon.py` - the catalogue reader, the episode parser and
+  the host independent quality list.
+- `app/sources/raretoon_hosts.py` - the Argon, HubCloud, Pixeldrain, GoFile,
+  MEGA and direct host resolvers with a per host fallback.
+- `app/sources/remote_browser.py` - the remote Chromium service that is used
+  when the host has no local browser.
+- `app/telegram_bot.py` - the pasted link flow, the job id with the cancel
+  button, the catalogue search and the document upload for matroska files.
+
+### Tests
+
+- `pytest tests -q` - 174 passed, 2 skipped.
+- `compileall app` and `node --check static/app.js` are clean.
+
+### Live state from this machine
+
+- The Rare Toons catalogue answered live on port 8010, the Black Clover
+  episode finished as 205115497 bytes (`ffprobe` reads 1430 seconds of
+  matroska). Argon and HubCloud answered 403 on that run, the Pixeldrain
+  fallback delivered the file.
+- `probe_show` on a toonworld season page answered live with 18 episodes.
+- The branch was pushed to `origin/main` as `952bd25`.
