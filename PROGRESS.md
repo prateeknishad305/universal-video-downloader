@@ -435,3 +435,45 @@ the download refuses to hand over a placeholder file.
   became a multipart body of about 196 MB and the Bot API answered "Request
   Entity Too Large". Every part is sent as its own request now, 45 MB each,
   and the first part carries the merge command while the others are numbered.
+
+## 2026-11-29 - live exit list for the hosts that block the page
+
+### Modules
+
+| Module | What it does | State |
+|---|---|---|
+| `app/sources/proxies.py` | Reads the live exit list (`host:port:user:password`), turns the lines into proxy URLs, keeps the exit that reaches a host and retries a blocked page through it | done |
+| `app/sources/http.py` | `fetch()` and `Session.request()` take a `proxy` argument now | done |
+| `app/sources/toonworld.py` | The archive pages are read through the exit fallback | done |
+| `app/config.py` | `PROXY_FETCH_URL` (`UVD_PROXY_FETCH_URL`) and `PROXY_TRIES` (`UVD_PROXY_TRIES`) | done |
+
+### Endpoints
+
+| Endpoint | Change |
+|---|---|
+| none | The fallback is inside the extractor, no new route was needed |
+
+### Tests
+
+- `tests/test_proxies.py` - the line formats, the credentials encoding, the
+  block recognition, the fallback and the masked log output.
+- `pytest tests -q` - 198 passed, 2 skipped.
+
+### Live state from this machine
+
+- The live list `https://etherealproxyfetch.onrender.com/live.txt` answered
+  with 269 lines, 270 proxy URLs were parsed out of them (all `http` on port
+  8081 with credentials).
+- The archive page `https://archive.toonworld4all.me/episode/naruto-shippuden-1x373`
+  was read through an exit: the second exit answered with `200` and 33599
+  bytes, the first one timed out.
+
+### Notes
+
+- The list is the feed of the `resi-fetcher` service (the `etherealproxyfetch`
+  Render blueprint). The address of the feed can be changed with
+  `UVD_PROXY_FETCH_URL`, an empty value turns the fallback off.
+- A direct answer is always tried first, an exit is only used when the answer
+  looks like a block (`403`, `429`, `503` or a Cloudflare marker).
+- The credentials of an exit never reach the log.
+

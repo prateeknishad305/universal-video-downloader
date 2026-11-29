@@ -30,6 +30,16 @@ COOKIES_FILE = (os.environ.get("COOKIES_FILE") or "").strip() or None
 # Optional outbound proxy, e.g. http://127.0.0.1:8080
 PROXY = (os.environ.get("PROXY") or "").strip() or None
 
+# The live exit lists that are used for the pages that block datacenter IPs.
+# Several addresses can be given, separated by commas.
+PROXY_FETCH_URL = (
+    os.environ.get("UVD_PROXY_FETCH_URL")
+    or "https://etherealproxyfetch.onrender.com/live.txt"
+).strip()
+# Bearer token for a protected exit list.
+PROXY_FETCH_TOKEN = (os.environ.get("UVD_PROXY_FETCH_TOKEN") or "").strip() or None
+PROXY_TRIES = int(os.environ.get("UVD_PROXY_TRIES") or "8")
+
 # Whether to embed subtitles when the source provides them.
 EMBED_SUBTITLES = (os.environ.get("EMBED_SUBTITLES") or "0").strip() in {"1", "true", "yes"}
 

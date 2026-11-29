@@ -124,6 +124,7 @@ class Session:
         json: Optional[Any] = None,
         cookies: Optional[Dict[str, str]] = None,
         allow_redirects: bool = True,
+        proxy: Optional[str] = None,
     ) -> Tuple[int, str, Dict[str, str]]:
         """Send a request and return ``(status, body, headers)``."""
         request_headers = {
@@ -154,6 +155,8 @@ class Session:
             }
             if self.impersonate:
                 kwargs["impersonate"] = self.impersonate
+            if proxy:
+                kwargs["proxies"] = {"http": proxy, "https": proxy}
             if json is not None:
                 kwargs["json"] = json
             elif data is not None:
@@ -175,11 +178,14 @@ class Session:
         request = urllib.request.Request(
             url, data=payload, headers=request_headers, method=method.upper()
         )
-        opener = urllib.request.build_opener(
+        handlers = [
             urllib.request.HTTPRedirectHandler()
             if allow_redirects
             else _NoRedirectHandler()
-        )
+        ]
+        if proxy and proxy.lower().startswith(("http://", "https://")):
+            handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+        opener = urllib.request.build_opener(*handlers)
         try:
             with opener.open(request, timeout=timeout) as response:
                 body = response.read().decode("utf-8", "replace")
@@ -217,11 +223,13 @@ def fetch(
     headers: Optional[Dict[str, str]] = None,
     data: Optional[Dict[str, str]] = None,
     json: Optional[Any] = None,
+    proxy: Optional[str] = None,
 ) -> Tuple[int, str, Dict[str, str]]:
     """GET *url* and return ``(status, body, headers)``.
 
     When *data* is given the request is sent as a form POST instead, and when
-    *json* is given it is sent as a JSON POST.
+    *json* is given it is sent as a JSON POST.  With *proxy* the request goes
+    through that exit.
     """
     request_headers = {
         "User-Agent": DEFAULT_UA,
@@ -237,6 +245,8 @@ def fetch(
         kwargs = {"headers": request_headers, "timeout": timeout}
         if impersonate:
             kwargs["impersonate"] = impersonate
+        if proxy:
+            kwargs["proxies"] = {"http": proxy, "https": proxy}
         if json is not None:
             response = _curl_requests.post(url, json=json, **kwargs)
         elif data is not None:

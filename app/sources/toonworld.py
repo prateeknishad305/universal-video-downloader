@@ -27,7 +27,7 @@ import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import http, toonworld_hosts
+from . import http, proxies, toonworld_hosts
 
 SITE = "toonworld4all.me"
 ARCHIVE = "archive.toonworld4all.me"
@@ -155,7 +155,7 @@ def probe_season(url: str) -> Dict[str, Any]:
 def probe_show(url: str, body: Optional[str] = None) -> Dict[str, Any]:
     """Turn a show page into a playlist of episode URLs."""
     if body is None:
-        status, body, _ = http.fetch(url)
+        status, body, _ = proxies.fetch_with_exit(url)
         if status >= 400:
             raise ToonWorldError(f"The page returned HTTP {status}.")
 
@@ -254,7 +254,7 @@ def archive_item_url(url: str, body: Optional[str] = None) -> Optional[str]:
     a single ``/movie/`` page.
     """
     if body is None:
-        status, body, _ = http.fetch(url)
+        status, body, _ = proxies.fetch_with_exit(url)
         if status >= 400:
             return None
     movie = _MOVIE_RE.search(body)
@@ -313,7 +313,7 @@ def probe_listing(url: str, body: Optional[str] = None, pages: int = 3) -> Dict[
     or the movie file.
     """
     if body is None:
-        status, body, _ = http.fetch(url)
+        status, body, _ = proxies.fetch_with_exit(url)
         if status >= 400:
             raise ToonWorldError(f"The listing returned HTTP {status}.")
 
@@ -354,7 +354,7 @@ def probe_listing(url: str, body: Optional[str] = None, pages: int = 3) -> Dict[
     )
     for next_url in list(dict.fromkeys(page_urls))[: max(0, pages - 1)]:
         try:
-            status, next_body, _ = http.fetch(next_url)
+            status, next_body, _ = proxies.fetch_with_exit(next_url)
         except Exception:  # noqa: BLE001
             continue
         if status >= 400:
@@ -389,7 +389,7 @@ def probe_listing(url: str, body: Optional[str] = None, pages: int = 3) -> Dict[
 
 def probe_episode(url: str) -> Dict[str, Any]:
     """Turn an episode or movie page into a video with one format per quality+host."""
-    status, body, _ = http.fetch(url)
+    status, body, _ = proxies.fetch_with_exit(url)
     if status >= 400:
         raise ToonWorldError(f"The episode page returned HTTP {status}.")
 
@@ -509,7 +509,7 @@ def probe(url: str) -> Dict[str, Any]:
         analysis.pop("quality_map", None)
         return analysis
 
-    status, body, _ = http.fetch(url)
+    status, body, _ = proxies.fetch_with_exit(url)
     if status >= 400:
         raise ToonWorldError(f"The page returned HTTP {status}.")
 
@@ -586,6 +586,22 @@ def resolve_interstitial(
             )
         except Exception as exc:  # noqa: BLE001
             return {"error": f"Could not reach the redirect service: {exc}"}
+
+        if proxies.blocked(status, body):
+            proxy = proxies.working_proxy(url, timeout=min(timeout, 15))
+            if proxy:
+                exit_client = http.Session(delay=_ARCHIVE_REQUEST_DELAY)
+                try:
+                    status, body, headers = exit_client.get(
+                        url,
+                        timeout=timeout,
+                        cookies=cookies,
+                        allow_redirects=False,
+                        proxy=proxy,
+                    )
+                    client = exit_client
+                except Exception:  # noqa: BLE001
+                    pass
 
         if status in (301, 302, 303, 307, 308):
             location = headers.get("location") or headers.get("Location") or ""

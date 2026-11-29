@@ -143,6 +143,8 @@ Everything is controlled by environment variables (see `.env.example`):
 | `COOKIES_FROM_BROWSER` | *(empty)* | e.g. `chrome`, `firefox`, `edge` |
 | `COOKIES_FILE` | *(empty)* | Path to a Netscape `cookies.txt` |
 | `PROXY` | *(empty)* | e.g. `http://127.0.0.1:8080` |
+| `UVD_PROXY_FETCH_URL` | `https://etherealproxyfetch.onrender.com/live.txt` | Live exit list used when a host blocks the page; empty turns it off |
+| `UVD_PROXY_TRIES` | `8` | How many exits are tried before the page is given up on |
 | `EMBED_SUBTITLES` | `0` | Embed subtitles by default |
 | `MONGO_URI` | *(empty)* | MongoDB connection string for the job history |
 | `MONGO_DB` | `universal_downloader` | Database name |
@@ -303,6 +305,7 @@ app/
     mega.py             MEGA API client and AES-128-CTR decryption
     toonworld.py        Native toonworld4all.me extractor
     toonworld_hosts.py  Filepress, GDFlix, HubCloud, MEGA and AppDrive resolvers
+    proxies.py          Live exit list used when a host blocks the page
     multimovies.py      Native multimovies.wtf extractor
     raretoon.py         Native rareanimes.foo (Rare Toons India) catalogue
     raretoon_hosts.py   HubCloud / Pixeldrain / Argon / GoFile / MEGA resolvers
@@ -324,6 +327,7 @@ tests/
   test_telegram_bot.py     Telegram command handling
   test_telegram_flow.py    Telegram keyboard and upload flow
   test_fileparts.py        Splitting and merging of big files
+  test_proxies.py          Live exit list and the blocked-page fallback
 ```
 
 ---
@@ -773,6 +777,12 @@ ffmpeg is missing or not on PATH. Merging video+audio requires it.
 **Downloads fail on one site but work on others.**
 Usually a rate limit or a geo-block. Try `PROXY=...` to route through a different
 egress, and raise `REQUEST_TIMEOUT` for slow origins.
+
+**A page answers with 403 or a Cloudflare challenge.**
+The archive fetches are retried through a live exit when the direct answer
+looks like a block. The exit list comes from `UVD_PROXY_FETCH_URL` (one
+`host:port:user:password` per line) and `UVD_PROXY_TRIES` says how many exits
+are tried. Set the URL to an empty value to turn the fallback off.
 
 **Nothing is downloaded when I click Save to device.**
 Check the browser's download settings; the file is also on disk under
