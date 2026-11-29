@@ -381,3 +381,37 @@ the download refuses to hand over a placeholder file.
   fallback delivered the file.
 - `probe_show` on a toonworld season page answered live with 18 episodes.
 - The branch was pushed to `origin/main` as `952bd25`.
+
+## 2026-11-28 - Telegram uploads for files above 50 MB
+
+### Modules
+
+- `app/fileparts.py` - cuts a finished download into raw byte parts
+  (`plan_parts`, `split_file`, `part_names`), builds the one line `cat`
+  command and the `merge.sh` script and removes the parts afterwards.
+- `app/telegram_bot.py` - a file that does not fit into the upload limit is
+  sent as parts: ten parts per album, the first part carries the caption with
+  the merge command, a small `merge.sh` document follows the parts.
+
+### Tests
+
+- `tests/test_fileparts.py` - the plan, the names, the split and the merge
+  script (the script is really executed and the file is compared byte by
+  byte).
+- `tests/test_telegram_flow.py` - the bot sends the parts as a media group,
+  prints the merge command and deletes the parts after the upload.
+- `pytest tests -q` - 186 passed, 2 skipped.
+
+### Live state from this machine
+
+- A real 205115497 byte episode was cut into four parts of 49 MB, the merge
+  script joined them again and `ffprobe` read 1430.121 seconds of matroska
+  from the merged file - the same size and duration as the download.
+- The aborted 1 GB test downloads and the media files of the earlier live
+  checks were removed, the disk went from 807 MB free to 4.5 GB free.
+
+### Notes
+
+- The cloud Bot API allows 50 MB per upload, a local Bot API server allows
+  2000 MB. The split is the fallback for the cloud server, a local server
+  (`TELEGRAM_API_BASE`) sends the file in one message.

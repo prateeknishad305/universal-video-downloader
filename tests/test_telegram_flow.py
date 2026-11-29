@@ -27,6 +27,8 @@ class FakeMessage:
         self.edits: list[str] = []
         self.documents: list[str] = []
         self.videos: list[str] = []
+        self.captions: list[str] = []
+        self.groups: list[list] = []
         self.markup = None
         self.markups: list = []
 
@@ -44,10 +46,16 @@ class FakeMessage:
 
     async def reply_document(self, document=None, caption=None, **kwargs):
         self.documents.append(str(document))
+        self.captions.append(caption or "")
         return self
 
     async def reply_video(self, video=None, caption=None, **kwargs):
         self.videos.append(str(video))
+        self.captions.append(caption or "")
+        return self
+
+    async def reply_media_group(self, media=None, **kwargs):
+        self.groups.append(list(media or []))
         return self
 
 
@@ -277,13 +285,16 @@ def test_a_file_above_the_upload_limit_is_reported_with_a_link(bot, monkeypatch,
                       on_progress=None, on_log=None, should_cancel=None):
         target = Path(outtmpl.replace(".%(ext)s", ".mp4"))
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(b"video-bytes")
+        target.write_bytes(b"v" * (2 * 1024 * 1024))
         if on_progress:
-            on_progress({"downloaded_bytes": 10, "total_bytes": 10, "speed": 10.0, "eta": 0})
+            on_progress({"downloaded_bytes": target.stat().st_size,
+                         "total_bytes": target.stat().st_size,
+                         "speed": 10.0, "eta": 0})
         return target
 
     monkeypatch.setattr("app.jobs.download_media", fake_download)
-    monkeypatch.setattr("app.telegram_bot.config.TELEGRAM_MAX_UPLOAD_MB", 0)
+    monkeypatch.setattr("app.telegram_bot.config.TELEGRAM_MAX_UPLOAD_MB", 1)
+    monkeypatch.setattr("app.telegram_bot.config.TELEGRAM_API_BASE", "http://localhost:8081")
 
     update = FakeUpdate("https://archive.toonworld4all.me/episode/naruto-shippuden-1x373")
     asyncio.run(telegram.on_message(update, None))
@@ -298,6 +309,79 @@ def test_a_file_above_the_upload_limit_is_reported_with_a_link(bot, monkeypatch,
     assert not query.message.documents
     assert any("larger than" in edit for edit in query.message.edits)
     assert any("downloader.example" in edit for edit in query.message.edits)
+
+
+def test_a_big_file_is_split_into_parts_and_a_merge_hint_is_given(bot, monkeypatch, tmp_path):
+    telegram, manager = bot
+
+    payload = b"a" * (2 * 1024 * 1024 + 512)
+
+    def fake_download(url, *, outtmpl, selector, mode="video", subtitles=False,
+                      on_progress=None, on_log=None, should_cancel=None):
+        target = Path(outtmpl.replace(".%(ext)s", ".mp4"))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(payload)
+        if on_progress:
+            on_progress({"downloaded_bytes": len(payload), "total_bytes": len(payload),
+                         "speed": 10.0, "eta": 0})
+        return target
+
+    monkeypatch.setattr("app.jobs.download_media", fake_download)
+    monkeypatch.setattr("app.telegram_bot.config.TELEGRAM_MAX_UPLOAD_MB", 1)
+    monkeypatch.setattr("app.telegram_bot.config.TELEGRAM_API_BASE", "")
+
+    update = FakeUpdate("https://archive.toonworld4all.me/episode/naruto-shippuden-1x373")
+    asyncio.run(telegram.on_message(update, None))
+    callback_data = update.effective_message.markup.inline_keyboard[0][0].callback_data
+
+    query = FakeQuery(callback_data)
+    update.callback_query = query
+
+    asyncio.run(telegram.on_quality(update, None))
+
+    sent = query.message.groups
+    assert sent, "the parts have to be sent as a media group"
+    names = []
+    for group in sent:
+        for item in group:
+            names.append(str(item.media))
+    assert len(names) == 3
+    assert names[0].endswith(".mp4.part01")
+    assert names[-1].endswith(".mp4.part03")
+
+    first_caption = sent[0][0].caption
+    assert "Split into 3 parts" in first_caption
+    assert "cat" in first_caption
+
+    assert any("Merge them again" in edit for edit in query.message.edits)
+    assert any(name.endswith(".merge.sh") for name in query.message.documents)
+
+
+def test_the_parts_are_removed_after_the_upload(bot, monkeypatch, tmp_path):
+    telegram, manager = bot
+
+    def fake_download(url, *, outtmpl, selector, mode="video", subtitles=False,
+                      on_progress=None, on_log=None, should_cancel=None):
+        target = Path(outtmpl.replace(".%(ext)s", ".mp4"))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"b" * (2 * 1024 * 1024 + 512))
+        return target
+
+    monkeypatch.setattr("app.jobs.download_media", fake_download)
+    monkeypatch.setattr("app.telegram_bot.config.TELEGRAM_MAX_UPLOAD_MB", 1)
+    monkeypatch.setattr("app.telegram_bot.config.TELEGRAM_API_BASE", "")
+
+    update = FakeUpdate("https://archive.toonworld4all.me/episode/naruto-shippuden-1x373")
+    asyncio.run(telegram.on_message(update, None))
+    callback_data = update.effective_message.markup.inline_keyboard[0][0].callback_data
+
+    query = FakeQuery(callback_data)
+    update.callback_query = query
+
+    asyncio.run(telegram.on_quality(update, None))
+
+    leftovers = list((tmp_path / "downloads").glob("*.part*"))
+    assert leftovers == []
 
 
 def test_episode_buttons_page_through_a_long_series(bot):

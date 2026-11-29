@@ -29,6 +29,7 @@ batch queues, cancellation, and a clean API you can script against.
 | **Subtitles** | Optionally embed subtitles when the source has them |
 | **Auth for gated sites** | Use browser cookies for age- or login-gated content |
 | **Telegram bot** | Send a link in Telegram, pick a quality with buttons, get the file back |
+| **Big files in Telegram** | Files above 50 MB are sent as parts that merge back into the original file |
 | **MongoDB history** | Optional persistent job history; falls back to memory |
 | **Headless CLI** | Script the same engine from the terminal |
 | **REST API** | Every feature is exposed over JSON |
@@ -295,6 +296,7 @@ app/
   cli.py            Headless command-line downloader
   storage.py        Job history: MongoDB store with an in-memory fallback
   telegram_bot.py   Telegram bot front end (long polling)
+  fileparts.py      Splits a big download into upload sized parts
   sources/
     http.py             HTTP helper with browser impersonation
     browser.py          Chromium session (Playwright) for JavaScript challenges
@@ -321,6 +323,7 @@ tests/
   test_storage.py          MongoDB / in-memory job history
   test_telegram_bot.py     Telegram command handling
   test_telegram_flow.py    Telegram keyboard and upload flow
+  test_fileparts.py        Splitting and merging of big files
 ```
 
 ---
@@ -379,9 +382,31 @@ Talk to [@BotFather](https://t.me/BotFather) to get a token, then send a link:
 A pasted link is enough - no command needed. For a season page the bot lists
 the episodes as buttons (paged, ten at a time), so a whole season can be pulled
 one episode at a time. Every running download shows its job id and a cancel
-button. Files larger than Telegram's 50 MB limit are reported with a link to
-the web UI; point `TELEGRAM_API_BASE` at a self-hosted Bot API server to raise
-that limit to 2 GB.
+button.
+
+**Big files**
+
+Telegram's own cloud Bot API refuses uploads above 50 MB. The bot does not
+give up there, it splits the file into raw byte parts of 49 MB and sends them
+as one album (ten parts per album, more albums for bigger files). The parts
+are the bytes of the original file, so joining them restores it exactly - no
+re-encode and no quality loss. The bot sends a `merge.sh` script with them:
+
+```bash
+sh merge.sh
+```
+
+The script is a single `cat` of the parts, the same command is printed in the
+chat as well:
+
+```bash
+cat "episode.mkv.part01" "episode.mkv.part02" > "episode.mkv"
+```
+
+Point `TELEGRAM_API_BASE` at a self-hosted Bot API server and the file is
+uploaded as one message of up to 2 GB instead, no split needed. That server
+wants an api id and hash (`my.telegram.org`, free); for bot only traffic any
+value works.
 
 **Locking it down**
 

@@ -15,15 +15,16 @@ import asyncio
 import logging
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from . import config
+from . import fileparts
 from .jobs import JobManager
 
 log = logging.getLogger(__name__)
 
 try:  # pragma: no cover - depends on the environment
-    from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputMediaDocument, Update
     from telegram.ext import (
         Application,
         CallbackQueryHandler,
@@ -39,6 +40,7 @@ except Exception:  # pragma: no cover
 
     Application = Any  # type: ignore[assignment,misc]
     CallbackQueryHandler = CommandHandler = Any  # type: ignore[assignment,misc]
+    InputMediaDocument = Any  # type: ignore[assignment,misc]
     MessageHandler = Any  # type: ignore[assignment,misc]
     filters = None  # type: ignore[assignment]
 
@@ -47,6 +49,7 @@ TELEGRAM_UPLOAD_LIMIT_MB = 50  # Bot API limit for sendDocument / sendVideo
 _URL_RE = re.compile(r"https?://[^\s<>\"']+")
 _VIDEO_SUFFIXES = {".mp4", ".webm", ".mov", ".m4v"}
 _PROGRESS_INTERVAL = 1.0
+_MEDIA_GROUP_SIZE = 10
 
 
 # --------------------------------------------------------------------------- #
@@ -199,6 +202,24 @@ def format_caption(job: Dict[str, Any]) -> str:
         caption += f"\n{job['quality_label']}"
     if job.get("filename"):
         caption += f"\n{job['filename']}"
+    return caption[:1024]
+
+
+def format_parts_caption(
+    job: Dict[str, Any],
+    parts: Sequence[Path],
+    original: str,
+    limit_mb: int = TELEGRAM_UPLOAD_LIMIT_MB,
+) -> str:
+    """Caption of the first part of a split upload."""
+    caption = format_caption(job)
+    names = [part.name for part in parts]
+    command = fileparts.merge_command(original, names)
+    caption += (
+        f"\n\n✂️ Split into {len(parts)} parts "
+        f"({limit_mb} MB each), they are the raw bytes of the file."
+        f"\n🔧 Merge them again:\n{command}"
+    )
     return caption[:1024]
 
 
@@ -551,18 +572,21 @@ class TelegramDownloadBot:
             return
 
         size = snapshot.get("total_bytes") or path.stat().st_size
-        limit_mb = config.TELEGRAM_MAX_UPLOAD_MB
+        limit_mb = config.TELEGRAM_MAX_UPLOAD_MB or TELEGRAM_UPLOAD_LIMIT_MB
         if not can_upload(size, limit_mb):
-            link = f"{self.web_url}/api/jobs/{snapshot['id']}/file" if self.web_url else ""
-            hint = (
-                f"\n\n🔗 Grab it from the web interface instead:\n{link}"
-                if link
-                else "\n\n🔗 Run a local Bot API server and set TELEGRAM_API_BASE to upload bigger files."
-            )
-            await message.edit_text(
-                f"⚠️ The file is {format_size(size)}, which is larger than the "
-                f"{limit_mb} MB Telegram upload limit.{hint}"
-            )
+            if config.TELEGRAM_API_BASE:
+                link = f"{self.web_url}/api/jobs/{snapshot['id']}/file" if self.web_url else ""
+                hint = (
+                    f"\n\n🔗 Grab it from the web interface instead:\n{link}"
+                    if link
+                    else "\n\n🔗 Raise TELEGRAM_MAX_UPLOAD_MB or use a local Bot API server."
+                )
+                await message.edit_text(
+                    f"⚠️ The file is {format_size(size)}, which is larger than the "
+                    f"{limit_mb} MB Telegram upload limit.{hint}"
+                )
+                return
+            await self._send_parts(message, path, snapshot, limit_mb)
             return
 
         caption = format_caption(snapshot)
@@ -578,6 +602,96 @@ class TelegramDownloadBot:
             await message.edit_text("✅ Sent.", reply_markup=None)
         except Exception as exc:  # noqa: BLE001
             await message.edit_text(f"❌ Could not upload the file: {exc}", reply_markup=None)
+
+    async def _send_parts(
+        self,
+        message: Any,
+        path: Path,
+        snapshot: Dict[str, Any],
+        limit_mb: int,
+    ) -> None:
+        """Send a file that is too big as a series of parts."""
+        size = path.stat().st_size
+        limit_bytes = min(limit_mb, 50) * 1024 * 1024
+        limit_bytes = int(limit_bytes * 0.98)
+        try:
+            parts = await asyncio.get_running_loop().run_in_executor(
+                None,
+                fileparts.split_file,
+                path,
+                limit_bytes,
+            )
+        except Exception as exc:  # noqa: BLE001
+            await message.edit_text(f"❌ Could not split the file: {exc}", reply_markup=None)
+            return
+
+        if not parts:
+            await message.edit_text("❌ The file is empty.", reply_markup=None)
+            return
+
+        try:
+            await message.edit_text(
+                f"✂️ Splitting into {len(parts)} parts of {format_size(limit_bytes)}...",
+                reply_markup=None,
+            )
+            names = [part.name for part in parts]
+            original = path.name
+            command = fileparts.merge_command(original, names)
+            script = fileparts.build_merge_script(original, names)
+
+            for start in range(0, len(parts), _MEDIA_GROUP_SIZE):
+                group = parts[start : start + _MEDIA_GROUP_SIZE]
+                caption = (
+                    format_parts_caption(snapshot, parts, original, limit_mb)
+                    if start == 0
+                    else ""
+                )
+                await self._send_part_group(message, group, caption)
+
+            script_path = path.parent / f"{original}.merge.sh"
+            script_path.write_text(script, encoding="utf-8")
+            try:
+                await message.reply_document(
+                    document=str(script_path),
+                    caption=(
+                        "🧩 Merge script - put it next to the parts and run:\n"
+                        f"sh {script_path.name}"
+                    ),
+                )
+            finally:
+                try:
+                    script_path.unlink()
+                except OSError:
+                    pass
+
+            await message.edit_text(
+                f"✅ Sent in {len(parts)} parts.\n\n🔧 Merge them again:\n{command}",
+                reply_markup=None,
+            )
+        except Exception as exc:  # noqa: BLE001
+            await message.edit_text(f"❌ Could not upload the parts: {exc}", reply_markup=None)
+        finally:
+            fileparts.cleanup_parts(parts)
+
+    async def _send_part_group(
+        self,
+        message: Any,
+        group: Sequence[Path],
+        caption: str,
+    ) -> None:
+        """Send a group of parts, ten of them fit into one album."""
+        if len(group) == 1:
+            await message.reply_document(document=str(group[0]), caption=caption)
+            return
+        media = []
+        for position, item in enumerate(group):
+            media.append(
+                InputMediaDocument(
+                    media=str(item),
+                    caption=caption if position == 0 else "",
+                )
+            )
+        await message.reply_media_group(media=media)
 
 
 # --------------------------------------------------------------------------- #
