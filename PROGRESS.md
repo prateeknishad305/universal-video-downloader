@@ -424,3 +424,7 @@ the download refuses to hand over a placeholder file.
   The parts are now opened and sent as `InputFile`, so they travel as a real
   multipart upload. The album holds four parts, a bigger request is avoided
   that way.
+- An `InputFile` without `attach=True` has no `attach_uri`, so the JSON of the
+  album lost its `media` field and Telegram answered "Can't parse inputmedia:
+  media not found". The parts are attached now, the JSON carries
+  `media: attach://<id>` and the file travels in the same multipart request.

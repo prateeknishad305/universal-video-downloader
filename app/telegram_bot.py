@@ -701,6 +701,7 @@ class TelegramDownloadBot:
                             handle,
                             filename=item.name,
                             read_file_handle=False,
+                            attach=True,
                         ),
                         caption=caption if position == 0 else "",
                     )

@@ -352,6 +352,7 @@ def test_a_big_file_is_split_into_parts_and_a_merge_hint_is_given(bot, monkeypat
     for group in sent:
         for item in group:
             assert isinstance(item.media, telegram_bot.InputFile)
+            assert item.media.attach_uri.startswith("attach://")
             assert item.media.input_file_content.closed
 
     first_caption = sent[0][0].caption
