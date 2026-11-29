@@ -502,13 +502,19 @@ the download refuses to hand over a placeholder file.
 - The first feed answered with `401` when the token was not set and the whole
   fallback was skipped. A list that answers with an error is skipped and the
   next one is used, so one list being closed does not turn the feature off.
+- A part that died halfway through its body ended the whole upload. The
+  transport reports `Too little data for declared Content-Length` and the
+  upload was over. The part is sent again with a fresh handle now, up to
+  three times.
 
 ### Tests
 
 - `tests/test_proxies.py` - the line formats, the credentials encoding (once,
   not twice), the block recognition, the fallback, the token and the masked
   log output.
-- `pytest tests -q` - 204 passed, 2 skipped.
+- `tests/test_telegram_bot.py` - a part that dies on the way is sent again,
+  and a part that keeps failing gives up after three attempts.
+- `pytest tests -q` - 206 passed, 2 skipped.
 
 ### Live state from this machine
 
@@ -519,6 +525,8 @@ the download refuses to hand over a placeholder file.
   was read through an exit of the validated list: `200`, 33599 bytes.
 - `https://www.rareanimes.foo/` was read through the same exit: `200`,
   144341 bytes.
+- A real episode of 205,115,497 bytes was split into 5 parts and all of them
+  went to the Telegram chat `8944516481`, together with the merge script.
 
 ### Notes
 

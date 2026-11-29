@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import sys
 from pathlib import Path
 
@@ -153,3 +154,41 @@ def test_build_application_with_a_token():
         assert application.bot is not None
     finally:
         config.TELEGRAM_BOT_TOKEN = original
+
+
+def test_a_part_is_sent_again_when_the_connection_dies(tmp_path):
+    """A connection that dies halfway through the body is not unusual."""
+    part = tmp_path / "episode.mkv.part01"
+    part.write_bytes(b"x" * 2048)
+
+    attempts = []
+
+    class _Message:
+        async def reply_document(self, document, caption=None):
+            attempts.append(document)
+            if len(attempts) == 1:
+                raise telegram_bot.NetworkError("Too little data for declared Content-Length")
+            return None
+
+    bot = telegram_bot.TelegramDownloadBot.__new__(telegram_bot.TelegramDownloadBot)
+    asyncio.run(bot._send_part(_Message(), part, "caption"))
+
+    assert len(attempts) == 2
+
+
+def test_a_part_that_keeps_failing_gives_up(tmp_path):
+    part = tmp_path / "episode.mkv.part01"
+    part.write_bytes(b"x" * 2048)
+
+    attempts = []
+
+    class _Message:
+        async def reply_document(self, document, caption=None):
+            attempts.append(document)
+            raise telegram_bot.NetworkError("Too little data for declared Content-Length")
+
+    bot = telegram_bot.TelegramDownloadBot.__new__(telegram_bot.TelegramDownloadBot)
+    with pytest.raises(telegram_bot.NetworkError):
+        asyncio.run(bot._send_part(_Message(), part, "caption"))
+
+    assert len(attempts) == telegram_bot._UPLOAD_ATTEMPTS

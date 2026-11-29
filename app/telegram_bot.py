@@ -31,6 +31,7 @@ try:  # pragma: no cover - depends on the environment
         InputMediaDocument,
         Update,
     )
+    from telegram.error import NetworkError, TimedOut
     from telegram.ext import (
         Application,
         CallbackQueryHandler,
@@ -49,6 +50,7 @@ except Exception:  # pragma: no cover
     InputFile = InputMediaDocument = Any  # type: ignore[assignment,misc]
     MessageHandler = Any  # type: ignore[assignment,misc]
     filters = None  # type: ignore[assignment]
+    NetworkError = TimedOut = Any  # type: ignore[assignment,misc]
 
 
 TELEGRAM_UPLOAD_LIMIT_MB = 50  # Bot API limit for sendDocument / sendVideo
@@ -56,6 +58,7 @@ _URL_RE = re.compile(r"https?://[^\s<>\"']+")
 _VIDEO_SUFFIXES = {".mp4", ".webm", ".mov", ".m4v"}
 _PROGRESS_INTERVAL = 1.0
 _PART_SIZE_MB = 45
+_UPLOAD_ATTEMPTS = 3
 
 
 # --------------------------------------------------------------------------- #
@@ -682,22 +685,42 @@ class TelegramDownloadBot:
 
         The Bot API refuses a multipart body that carries more than one big
         file ("Request Entity Too Large"), so every part travels alone.
+
+        A part is tens of megabytes, and a connection that dies halfway
+        through the body is not unusual -- the transport reports "Too little
+        data for declared Content-Length" and the part is gone.  The part is
+        sent again with a fresh handle, because the first attempt has already
+        read the file to the end.
         """
-        handle = part.open("rb")
-        try:
-            await message.reply_document(
-                document=InputFile(
-                    handle,
-                    filename=part.name,
-                    read_file_handle=False,
-                ),
-                caption=caption,
-            )
-        finally:
+        last: Optional[BaseException] = None
+        for attempt in range(1, _UPLOAD_ATTEMPTS + 1):
+            handle = part.open("rb")
             try:
-                handle.close()
-            except OSError:
-                pass
+                await message.reply_document(
+                    document=InputFile(
+                        handle,
+                        filename=part.name,
+                        read_file_handle=False,
+                    ),
+                    caption=caption,
+                )
+                return
+            except (NetworkError, TimedOut) as exc:
+                last = exc
+                log.warning(
+                    "the part %s did not go through (attempt %s): %s",
+                    part.name,
+                    attempt,
+                    exc,
+                )
+                if attempt < _UPLOAD_ATTEMPTS:
+                    await asyncio.sleep(2 * attempt)
+            finally:
+                try:
+                    handle.close()
+                except OSError:
+                    pass
+        raise last if last else RuntimeError("the part could not be sent")
 
 
 # --------------------------------------------------------------------------- #
