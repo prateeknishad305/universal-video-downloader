@@ -428,3 +428,10 @@ the download refuses to hand over a placeholder file.
   album lost its `media` field and Telegram answered "Can't parse inputmedia:
   media not found". The parts are attached now, the JSON carries
   `media: attach://<id>` and the file travels in the same multipart request.
+
+### Fix on this date
+
+- The parts of a split upload travelled as one album, so four parts of 49 MB
+  became a multipart body of about 196 MB and the Bot API answered "Request
+  Entity Too Large". Every part is sent as its own request now, 45 MB each,
+  and the first part carries the merge command while the others are numbered.

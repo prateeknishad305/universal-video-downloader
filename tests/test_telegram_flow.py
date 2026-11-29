@@ -45,7 +45,8 @@ class FakeMessage:
         return self
 
     async def reply_document(self, document=None, caption=None, **kwargs):
-        self.documents.append(str(document))
+        name = getattr(document, "filename", None) or str(document)
+        self.documents.append(str(name))
         self.captions.append(caption or "")
         return self
 
@@ -339,23 +340,13 @@ def test_a_big_file_is_split_into_parts_and_a_merge_hint_is_given(bot, monkeypat
 
     asyncio.run(telegram.on_quality(update, None))
 
-    sent = query.message.groups
-    assert sent, "the parts have to be sent as a media group"
-    names = []
-    for group in sent:
-        for item in group:
-            names.append(item.media.filename)
-    assert len(names) == 3
-    assert names[0].endswith(".mp4.part01")
-    assert names[-1].endswith(".mp4.part03")
+    sent = [name for name in query.message.documents if ".part" in name]
+    assert sent, "the parts have to be sent as documents"
+    assert len(sent) == 3
+    assert sent[0].endswith(".mp4.part01")
+    assert sent[-1].endswith(".mp4.part03")
 
-    for group in sent:
-        for item in group:
-            assert isinstance(item.media, telegram_bot.InputFile)
-            assert item.media.attach_uri.startswith("attach://")
-            assert item.media.input_file_content.closed
-
-    first_caption = sent[0][0].caption
+    first_caption = query.message.captions[0]
     assert "Split into 3 parts" in first_caption
     assert "cat" in first_caption
 

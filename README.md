@@ -387,10 +387,12 @@ button.
 **Big files**
 
 Telegram's own cloud Bot API refuses uploads above 50 MB. The bot does not
-give up there, it splits the file into raw byte parts of 49 MB and sends them
-as albums (four parts per album, more albums for bigger files). The parts
-are the bytes of the original file, so joining them restores it exactly - no
-re-encode and no quality loss. The bot sends a `merge.sh` script with them:
+give up there, it splits the file into raw byte parts of 45 MB and sends every
+part as its own message. One part per request, because the Bot API refuses a
+multipart body that carries more than one big file ("Request Entity Too
+Large"). The parts are the bytes of the original file, so joining them
+restores it exactly - no re-encode and no quality loss. The bot sends a
+`merge.sh` script with them:
 
 ```bash
 sh merge.sh

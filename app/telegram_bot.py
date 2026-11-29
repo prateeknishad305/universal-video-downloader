@@ -55,7 +55,7 @@ TELEGRAM_UPLOAD_LIMIT_MB = 50  # Bot API limit for sendDocument / sendVideo
 _URL_RE = re.compile(r"https?://[^\s<>\"']+")
 _VIDEO_SUFFIXES = {".mp4", ".webm", ".mov", ".m4v"}
 _PROGRESS_INTERVAL = 1.0
-_MEDIA_GROUP_SIZE = 4
+_PART_SIZE_MB = 45
 
 
 # --------------------------------------------------------------------------- #
@@ -618,8 +618,7 @@ class TelegramDownloadBot:
     ) -> None:
         """Send a file that is too big as a series of parts."""
         size = path.stat().st_size
-        limit_bytes = min(limit_mb, 50) * 1024 * 1024
-        limit_bytes = int(limit_bytes * 0.98)
+        limit_bytes = min(limit_mb, _PART_SIZE_MB) * 1024 * 1024
         try:
             parts = await asyncio.get_running_loop().run_in_executor(
                 None,
@@ -645,14 +644,13 @@ class TelegramDownloadBot:
             command = fileparts.merge_command(original, names)
             script = fileparts.build_merge_script(original, names)
 
-            for start in range(0, len(parts), _MEDIA_GROUP_SIZE):
-                group = parts[start : start + _MEDIA_GROUP_SIZE]
+            for index, part in enumerate(parts):
                 caption = (
                     format_parts_caption(snapshot, parts, original, limit_mb)
-                    if start == 0
-                    else ""
+                    if index == 0
+                    else f"✂️ Part {index + 1} of {len(parts)}"
                 )
-                await self._send_part_group(message, group, caption)
+                await self._send_part(message, part, caption)
 
             script_path = path.parent / f"{original}.merge.sh"
             script_path.write_text(script, encoding="utf-8")
@@ -679,40 +677,27 @@ class TelegramDownloadBot:
         finally:
             fileparts.cleanup_parts(parts)
 
-    async def _send_part_group(
-        self,
-        message: Any,
-        group: Sequence[Path],
-        caption: str,
-    ) -> None:
-        """Send a group of parts as one album."""
-        if len(group) == 1:
-            await message.reply_document(document=str(group[0]), caption=caption)
-            return
-        handles: List[Any] = []
+    async def _send_part(self, message: Any, part: Path, caption: str) -> None:
+        """Send one part as its own request.
+
+        The Bot API refuses a multipart body that carries more than one big
+        file ("Request Entity Too Large"), so every part travels alone.
+        """
+        handle = part.open("rb")
         try:
-            media = []
-            for position, item in enumerate(group):
-                handle = item.open("rb")
-                handles.append(handle)
-                media.append(
-                    InputMediaDocument(
-                        media=InputFile(
-                            handle,
-                            filename=item.name,
-                            read_file_handle=False,
-                            attach=True,
-                        ),
-                        caption=caption if position == 0 else "",
-                    )
-                )
-            await message.reply_media_group(media=media)
+            await message.reply_document(
+                document=InputFile(
+                    handle,
+                    filename=part.name,
+                    read_file_handle=False,
+                ),
+                caption=caption,
+            )
         finally:
-            for handle in handles:
-                try:
-                    handle.close()
-                except OSError:
-                    continue
+            try:
+                handle.close()
+            except OSError:
+                pass
 
 
 # --------------------------------------------------------------------------- #
