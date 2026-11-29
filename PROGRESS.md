@@ -415,3 +415,12 @@ the download refuses to hand over a placeholder file.
 - The cloud Bot API allows 50 MB per upload, a local Bot API server allows
   2000 MB. The split is the fallback for the cloud server, a local server
   (`TELEGRAM_API_BASE`) sends the file in one message.
+
+### Fix on this date
+
+- The parts of a split upload were handed to `InputMediaDocument` as a plain
+  path. The Bot API reads such a value as an URL and answers with an
+  "unsupported protocol" error, because nothing was attached to the request.
+  The parts are now opened and sent as `InputFile`, so they travel as a real
+  multipart upload. The album holds four parts, a bigger request is avoided
+  that way.

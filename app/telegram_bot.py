@@ -24,7 +24,13 @@ from .jobs import JobManager
 log = logging.getLogger(__name__)
 
 try:  # pragma: no cover - depends on the environment
-    from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputMediaDocument, Update
+    from telegram import (
+        InlineKeyboardButton,
+        InlineKeyboardMarkup,
+        InputFile,
+        InputMediaDocument,
+        Update,
+    )
     from telegram.ext import (
         Application,
         CallbackQueryHandler,
@@ -40,7 +46,7 @@ except Exception:  # pragma: no cover
 
     Application = Any  # type: ignore[assignment,misc]
     CallbackQueryHandler = CommandHandler = Any  # type: ignore[assignment,misc]
-    InputMediaDocument = Any  # type: ignore[assignment,misc]
+    InputFile = InputMediaDocument = Any  # type: ignore[assignment,misc]
     MessageHandler = Any  # type: ignore[assignment,misc]
     filters = None  # type: ignore[assignment]
 
@@ -49,7 +55,7 @@ TELEGRAM_UPLOAD_LIMIT_MB = 50  # Bot API limit for sendDocument / sendVideo
 _URL_RE = re.compile(r"https?://[^\s<>\"']+")
 _VIDEO_SUFFIXES = {".mp4", ".webm", ".mov", ".m4v"}
 _PROGRESS_INTERVAL = 1.0
-_MEDIA_GROUP_SIZE = 10
+_MEDIA_GROUP_SIZE = 4
 
 
 # --------------------------------------------------------------------------- #
@@ -679,19 +685,33 @@ class TelegramDownloadBot:
         group: Sequence[Path],
         caption: str,
     ) -> None:
-        """Send a group of parts, ten of them fit into one album."""
+        """Send a group of parts as one album."""
         if len(group) == 1:
             await message.reply_document(document=str(group[0]), caption=caption)
             return
-        media = []
-        for position, item in enumerate(group):
-            media.append(
-                InputMediaDocument(
-                    media=str(item),
-                    caption=caption if position == 0 else "",
+        handles: List[Any] = []
+        try:
+            media = []
+            for position, item in enumerate(group):
+                handle = item.open("rb")
+                handles.append(handle)
+                media.append(
+                    InputMediaDocument(
+                        media=InputFile(
+                            handle,
+                            filename=item.name,
+                            read_file_handle=False,
+                        ),
+                        caption=caption if position == 0 else "",
+                    )
                 )
-            )
-        await message.reply_media_group(media=media)
+            await message.reply_media_group(media=media)
+        finally:
+            for handle in handles:
+                try:
+                    handle.close()
+                except OSError:
+                    continue
 
 
 # --------------------------------------------------------------------------- #

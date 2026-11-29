@@ -344,10 +344,15 @@ def test_a_big_file_is_split_into_parts_and_a_merge_hint_is_given(bot, monkeypat
     names = []
     for group in sent:
         for item in group:
-            names.append(str(item.media))
+            names.append(item.media.filename)
     assert len(names) == 3
     assert names[0].endswith(".mp4.part01")
     assert names[-1].endswith(".mp4.part03")
+
+    for group in sent:
+        for item in group:
+            assert isinstance(item.media, telegram_bot.InputFile)
+            assert item.media.input_file_content.closed
 
     first_caption = sent[0][0].caption
     assert "Split into 3 parts" in first_caption
