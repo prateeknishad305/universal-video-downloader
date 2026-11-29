@@ -378,3 +378,90 @@ def test_catalogue_search_without_a_term_is_empty(client):
     body = client.get("/api/catalogue/search", params={"site": "raretoon", "q": ""}).json()
     assert body["count"] == 0
     assert body["results"] == []
+
+
+# --------------------------------------------------------------------------- #
+# certificate problems
+# --------------------------------------------------------------------------- #
+
+_CERT_MESSAGE = (
+    "ERROR: unable to download video data: HTTP Error 403: Forbidden. "
+    "The requested URL returned error: 403; certificate is not valid for "
+    "'c8a60d7267.mjedge.net'. (_ssl.c:992) (caused by CertificateVerifyError("
+    '"[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: Hostname '
+    'mismatch, certificate is not valid for \'c8a60d7267.mjedge.net\'."))'
+)
+
+
+def test_a_certificate_mismatch_is_recognised():
+    assert ytdlp_client._is_certificate_error(_CERT_MESSAGE)
+    assert not ytdlp_client._is_certificate_error("HTTP Error 403: Forbidden")
+
+
+def test_a_download_is_retried_without_the_certificate_check(tmp_path, monkeypatch):
+    """A CDN whose certificate names another host still serves the file."""
+    seen = []
+
+    class FakeYdl:
+        def __init__(self, opts):
+            self.opts = opts
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def extract_info(self, url, download=True):
+            seen.append(self.opts.get("nocheckcertificate"))
+            if len(seen) == 1:
+                raise ytdlp_client._download_error()(_CERT_MESSAGE)
+            target = tmp_path / "episode.mp4"
+            target.write_bytes(b"video" * 100)
+            self.opts["outtmpl"] = str(target)
+            return {"filepath": str(target)}
+
+    monkeypatch.setattr(ytdlp_client, "_yt_dlp", lambda: type("M", (), {"YoutubeDL": FakeYdl}))
+
+    logs = []
+    path = ytdlp_client._download_direct(
+        "https://c8a60d7267.mjedge.net/video.mp4",
+        outtmpl=str(tmp_path / "episode.mp4"),
+        selector="best",
+        on_log=lambda level, message: logs.append((level, message)),
+    )
+
+    assert path.exists()
+    assert len(seen) == 2
+    assert seen[0] is None
+    assert seen[1] is True
+    assert any("certificate" in message for _level, message in logs)
+
+
+def test_a_download_that_fails_for_another_reason_is_not_retried(tmp_path, monkeypatch):
+    calls = []
+
+    class FakeYdl:
+        def __init__(self, opts):
+            self.opts = opts
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def extract_info(self, url, download=True):
+            calls.append(self.opts)
+            raise ytdlp_client._download_error()("HTTP Error 403: Forbidden")
+
+    monkeypatch.setattr(ytdlp_client, "_yt_dlp", lambda: type("M", (), {"YoutubeDL": FakeYdl}))
+
+    with pytest.raises(Exception):
+        ytdlp_client._download_direct(
+            "https://example.com/video.mp4",
+            outtmpl=str(tmp_path / "episode.mp4"),
+            selector="best",
+        )
+
+    assert len(calls) == 1

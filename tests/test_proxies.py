@@ -137,7 +137,7 @@ def test_a_json_feed_is_read():
 
     assert proxies.parse_pool(payload) == [
         "http://1.2.3.4:8080",
-        "socks5://user:pass@5.6.7.8:1080",
+        "socks5h://user:pass@5.6.7.8:1080",
     ]
 
 

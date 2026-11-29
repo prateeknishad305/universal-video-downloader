@@ -535,3 +535,38 @@ the download refuses to hand over a placeholder file.
   repository.
 - The token is sent to every list. The plain list ignores it.
 
+
+## 2026-11-29 - a certificate that names another host
+
+A host served its file from a CDN whose certificate is issued for a
+different name -- `c8a60d7267.mjedge.net` is covered by a certificate for
+`*.cdn77.org`, `*.cdn77-ssl.net` and `*.download.cdn77.com`, and nothing
+else -- so yt-dlp refused the file with `CERTIFICATE_VERIFY_FAILED` before a
+single byte of the episode arrived. The file is there and the CDN serves it;
+only the name on the certificate does not match.
+
+A download that fails that way is now retried once without the certificate
+check, which is yt-dlp's own remedy for the problem. The retry is logged, and
+it only happens for a certificate error -- every other failure still fails the
+host at once.
+
+Verified with the real library against a host with a bad certificate: with
+the check the error is `CERTIFICATE_VERIFY_FAILED`; without it the request
+gets through and the only complaint left is that the page holds no media.
+
+`tests/test_api.py` - the mismatch is recognised, the download is retried
+once with the check off, and a failure for any other reason is not retried.
+`pytest tests -q` - 209 passed, 2 skipped.
+
+## 2026-11-29 - the SOCKS5 exits are dialled with remote DNS
+
+The exit list now carries SOCKS5 endpoints as `socks5://host:port`, and the
+client asked the name to be looked up there rather than here, so the exit
+answers with the address it can actually reach. The list of the proxy pool
+that lives beside this file -- `https://etherealproxyfetch-cka2.onrender.com/live.txt`
+-- holds 110 lines, 7 of them SOCKS5 endpoints, and one residential exit:
+an Airtel address in India, which answered the archive with `200` and 144341
+bytes.
+
+`tests/test_proxies.py` - a SOCKS5 endpoint in a JSON feed comes back as
+`socks5h`. `pytest tests -q` - 209 passed, 2 skipped.

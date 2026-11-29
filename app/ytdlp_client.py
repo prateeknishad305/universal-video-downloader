@@ -72,6 +72,26 @@ _UNSAFE_CHARS = re.compile(r"[^\w\-. ]+")
 _MULTISPACE = re.compile(r"\s+")
 _MULTI_DASH = re.compile(r"-{2,}")
 
+_CERT_ERROR_MARKERS = (
+    "CERTIFICATE_VERIFY_FAILED",
+    "certificate is not valid for",
+    "certificate verify failed",
+    "hostname mismatch",
+)
+
+
+def _is_certificate_error(message: str) -> bool:
+    """True when a download failed because the certificate did not match.
+
+    Plenty of media hosts serve their files from a CDN whose certificate is
+    issued for a different name -- the file itself is fine, the name on the
+    certificate is not the one being asked for.  yt-dlp's own remedy for that
+    is to skip the certificate check, and the download is retried that way
+    before the host is given up on.
+    """
+    lowered = (message or "").lower()
+    return any(marker.lower() in lowered for marker in _CERT_ERROR_MARKERS)
+
 
 def safe_filename(name: str, max_length: int = 120) -> str:
     """Return a filesystem-safe stem for *name*.
@@ -893,14 +913,26 @@ def _download_direct(
             }
         )
 
-    with _yt_dlp().YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(url, download=True)
+    try:
+        with _yt_dlp().YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=True)
+    except Exception as exc:  # noqa: BLE001
+        if not _is_certificate_error(str(exc)):
+            raise
+        if on_log:
+            on_log(
+                "warning",
+                "the host's certificate does not match its name -- retrying without "
+                "the certificate check",
+            )
+        opts["nocheckcertificate"] = True
+        with _yt_dlp().YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=True)
 
     final_path = _resolve_final_path(info, finished)
     if final_path is None or not final_path.exists():
         raise _download_error()("The download finished but no output file could be located.")
     return final_path
-
 
 def _resolve_final_path(info: Optional[Dict[str, Any]], finished: List[Path]) -> Optional[Path]:
     """Work out where the post-processed file ended up."""

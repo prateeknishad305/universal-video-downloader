@@ -45,6 +45,18 @@ def _scheme_for_port(port: str) -> str:
     return "socks5h" if str(port) in _SOCKS_PORTS else "http"
 
 
+def _remote_dns(scheme: Optional[str]) -> Optional[str]:
+    """Resolve names at the exit rather than here.
+
+    A SOCKS5 exit is asked for the address itself, so the name never leaves
+    this machine; a SOCKS5 exit that is given the name has to look it up, and
+    a lookup made here can answer with an address the exit cannot reach.
+    """
+    if scheme in ("socks5", "socks"):
+        return "socks5h"
+    return scheme
+
+
 def _with_credentials(scheme: str, host: str, port: str, user: str, password: str) -> str:
     """Build a proxy URL that carries the credentials.
 
@@ -87,6 +99,7 @@ def normalize_proxy(line: str) -> Optional[str]:
     scheme = scheme_match.group(1).lower() if scheme_match else None
     if scheme:
         text = text[len(scheme) + 3 :]
+        scheme = _remote_dns(scheme)
 
     if "@" in text:
         creds, _, endpoint = text.rpartition("@")
