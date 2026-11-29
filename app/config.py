@@ -34,7 +34,10 @@ PROXY = (os.environ.get("PROXY") or "").strip() or None
 # Several addresses can be given, separated by commas.
 PROXY_FETCH_URL = (
     os.environ.get("UVD_PROXY_FETCH_URL")
-    or "https://etherealproxyfetch.onrender.com/live.txt"
+    or (
+        "https://etherealproxyfetch-cka2.onrender.com/live.txt,"
+        "https://etherealproxyfetch.onrender.com/live.txt"
+    )
 ).strip()
 # Bearer token for a protected exit list.
 PROXY_FETCH_TOKEN = (os.environ.get("UVD_PROXY_FETCH_TOKEN") or "").strip() or None

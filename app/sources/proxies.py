@@ -23,7 +23,7 @@ import re
 import threading
 import time
 from typing import Dict, List, Optional
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 from .. import config
 
@@ -46,8 +46,15 @@ def _scheme_for_port(port: str) -> str:
 
 
 def _with_credentials(scheme: str, host: str, port: str, user: str, password: str) -> str:
+    """Build a proxy URL that carries the credentials.
+
+    A feed may hand over the credentials percent-encoded -- that is how they
+    travel inside a URL -- while a pool line hands them over raw.  The
+    credentials are decoded first and encoded once, so both shapes end up as
+    the same URL and the credentials are never encoded twice.
+    """
     return (
-        f"{scheme}://{quote(user, safe='')}:{quote(password, safe='')}@{host}:{port}"
+        f"{scheme}://{quote(unquote(user), safe='')}:{quote(unquote(password), safe='')}@{host}:{port}"
     )
 
 
@@ -99,6 +106,7 @@ def normalize_proxy(line: str) -> Optional[str]:
     if len(parts) >= 3 and parts[1].isdigit():
         return _from_parts(parts, scheme)
     return None
+
     text = re.sub(r"^proxy:", "", text, flags=re.IGNORECASE)
 
     match = re.match(

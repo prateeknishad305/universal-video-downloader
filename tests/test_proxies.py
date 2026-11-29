@@ -208,3 +208,27 @@ def test_the_credentials_never_show_up_in_the_log(monkeypatch):
     assert records
     assert "pass" not in records[0]
     assert "1.2.3.4" in records[0]
+
+
+def test_encoded_credentials_are_not_encoded_twice():
+    """A feed that hands over a URL carries the credentials percent-encoded.
+
+    Encoding them a second time would hand the proxy a different password
+    than the one it knows, and it answers 407.
+    """
+    line = proxies.normalize_proxy("http://us%3D%3D:pa%3D%3D@1.2.3.4:8080")
+
+    assert line == "http://us%3D%3D:pa%3D%3D@1.2.3.4:8080"
+
+
+def test_the_pool_line_of_a_feed_is_read_as_it_is():
+    """The pool feed of the fetcher answers with raw credentials."""
+    assert proxies.normalize_proxy("1.2.3.4:8080:us==:pa==") == (
+        "http://us%3D%3D:pa%3D%3D@1.2.3.4:8080"
+    )
+
+
+def test_a_password_with_a_colon_is_kept_whole():
+    assert proxies.normalize_proxy("1.2.3.4:8080:user:pa:ss") == (
+        "http://user:pa%3Ass@1.2.3.4:8080"
+    )

@@ -143,7 +143,8 @@ Everything is controlled by environment variables (see `.env.example`):
 | `COOKIES_FROM_BROWSER` | *(empty)* | e.g. `chrome`, `firefox`, `edge` |
 | `COOKIES_FILE` | *(empty)* | Path to a Netscape `cookies.txt` |
 | `PROXY` | *(empty)* | e.g. `http://127.0.0.1:8080` |
-| `UVD_PROXY_FETCH_URL` | `https://etherealproxyfetch.onrender.com/live.txt` | Live exit list used when a host blocks the page; empty turns it off |
+| `UVD_PROXY_FETCH_URL` | `https://etherealproxyfetch-cka2.onrender.com/live.txt,https://etherealproxyfetch.onrender.com/live.txt` | Live exit lists used when a host blocks the page; empty turns it off |
+| `UVD_PROXY_FETCH_TOKEN` | *(empty)* | Bearer token for a protected exit list |
 | `UVD_PROXY_TRIES` | `8` | How many exits are tried before the page is given up on |
 | `EMBED_SUBTITLES` | `0` | Embed subtitles by default |
 | `MONGO_URI` | *(empty)* | MongoDB connection string for the job history |
@@ -783,6 +784,12 @@ The archive fetches are retried through a live exit when the direct answer
 looks like a block. The exit list comes from `UVD_PROXY_FETCH_URL` (one
 `host:port:user:password` per line) and `UVD_PROXY_TRIES` says how many exits
 are tried. Set the URL to an empty value to turn the fallback off.
+
+Several lists can be given, separated by commas, and the exits of all of them
+are pooled. A list behind a bearer token is read with the token of
+`UVD_PROXY_FETCH_TOKEN`; the token is sent to every list, so a list that needs
+one and a list that does not can share the setting. A list that answers with an
+error is skipped and the next one is used.
 
 **Nothing is downloaded when I click Save to device.**
 Check the browser's download settings; the file is also on disk under

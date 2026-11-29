@@ -477,3 +477,53 @@ the download refuses to hand over a placeholder file.
   looks like a block (`403`, `429`, `503` or a Cloudflare marker).
 - The credentials of an exit never reach the log.
 
+## 2026-11-29 - the exit list that is served and read
+
+### Modules
+
+| Module | What it does | State |
+|---|---|---|
+| `app/sources/proxies.py` | Reads several exit lists, pools their exits, and keeps the one that reaches a host | done |
+| `app/config.py` | `PROXY_FETCH_URL` now holds two lists (the validated one first, the plain one as the fallback) and `PROXY_FETCH_TOKEN` (`UVD_PROXY_FETCH_TOKEN`) carries the bearer token | done |
+
+### Endpoints
+
+| Endpoint | Change |
+|---|---|
+| none | The fallback is inside the extractor, no new route was needed |
+
+### Fixes on this date
+
+- The credentials of an exit were percent-encoded a second time when the line
+  was turned into a URL, so a list that hands over an encoded credential
+  (`user%3D%3D`) was sent to the proxy as `user%253D%253D`. The proxy then
+  answered `407 Proxy Authentication Required`. The credentials are decoded
+  once and encoded once now, and the same line always gives the same URL.
+- The first feed answered with `401` when the token was not set and the whole
+  fallback was skipped. A list that answers with an error is skipped and the
+  next one is used, so one list being closed does not turn the feature off.
+
+### Tests
+
+- `tests/test_proxies.py` - the line formats, the credentials encoding (once,
+  not twice), the block recognition, the fallback, the token and the masked
+  log output.
+- `pytest tests -q` - 204 passed, 2 skipped.
+
+### Live state from this machine
+
+- The validated list `https://etherealproxyfetch-cka2.onrender.com/live.txt`
+  answered with 99 lines, 97 of them with credentials. The plain list
+  answered with 269 lines. Pooled: 368 exits.
+- The archive page `https://archive.toonworld4all.me/episode/naruto-shippuden-1x373`
+  was read through an exit of the validated list: `200`, 33599 bytes.
+- `https://www.rareanimes.foo/` was read through the same exit: `200`,
+  144341 bytes.
+
+### Notes
+
+- The first list needs the bearer token of `UVD_PROXY_FETCH_TOKEN`. It is
+  asked for by the Render blueprint (`sync: false`), so it is not in the
+  repository.
+- The token is sent to every list. The plain list ignores it.
+

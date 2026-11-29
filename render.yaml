@@ -30,6 +30,14 @@ services:
         value: "200"
       - key: UVD_FFMPEG_THREADS
         value: "2"
+      # The live exit list used for the hosts that block the page.  The first
+      # list is validated and refreshed; the second is the fallback.
+      - key: UVD_PROXY_FETCH_URL
+        value: "https://etherealproxyfetch-cka2.onrender.com/live.txt,https://etherealproxyfetch.onrender.com/live.txt"
+      # The first list needs a bearer token.  Render asks for the value when
+      # the blueprint is applied.
+      - key: UVD_PROXY_FETCH_TOKEN
+        sync: false
       - key: REQUEST_TIMEOUT
         value: "45"
       - key: MONGO_URI
