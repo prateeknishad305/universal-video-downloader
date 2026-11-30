@@ -31,11 +31,21 @@ manager = JobManager(store=store)
 
 
 def _package_version(name: str) -> str:
-    """Read a package version without importing the package."""
+    """Read the version of an installed package without importing it."""
     try:
         return metadata.version(name)
     except Exception:
         return "unknown"
+
+
+def _mtproto_ready() -> bool:
+    """True when the bot can upload files over MTProto (up to 2 GB)."""
+    try:
+        from . import telegram_mtproto
+
+        return telegram_mtproto.available()
+    except Exception:
+        return False
 
 
 @asynccontextmanager
@@ -153,6 +163,7 @@ async def health() -> Dict[str, Any]:
         "auth_required": bool(config.API_TOKEN),
         "storage": "mongodb" if config.MONGO_URI else "memory",
         "telegram": bool(config.TELEGRAM_BOT_TOKEN),
+        "telegram_mtproto": _mtproto_ready(),
         "impersonation": config.IMPERSONATION_AVAILABLE,
         "browser": browser_module.browser_available(),
         "browser_path": browser_module.chromium_path() if config.BROWSER_ENABLED else None,
