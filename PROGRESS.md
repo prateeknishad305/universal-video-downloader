@@ -570,3 +570,23 @@ bytes.
 
 `tests/test_proxies.py` - a SOCKS5 endpoint in a JSON feed comes back as
 `socks5h`. `pytest tests -q` - 209 passed, 2 skipped.
+
+## 2026-11-29 - the episode lands on disk with the right name
+
+A host that hands over a bare file link leaves yt-dlp without a container to
+name the file after, and the episode landed on disk as
+`episode.unknown_video`. The bytes were fine -- ffprobe read them, 1080p HEVC
+in a Matroska container -- but the name was not: the merge script would have
+told the user to `cat` a file called `.unknown_video`, and the upload would
+have gone out as a document instead of a video.
+
+The container is now read with ffprobe and the file is given the extension it
+actually has. A file that already carries a media extension is left alone,
+and so is one ffprobe cannot read.
+
+Verified on a real episode downloaded through a residential exit: the file
+came down as `episode.unknown_video` (212,364,389 bytes, 1386 seconds,
+1920x1080 HEVC) and is now `episode.mkv`.
+
+`tests/test_api.py` - three cases for the rename. `pytest tests -q` - 212
+passed, 2 skipped.

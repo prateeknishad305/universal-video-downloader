@@ -79,6 +79,21 @@ _CERT_ERROR_MARKERS = (
     "hostname mismatch",
 )
 
+_MEDIA_SUFFIXES = {
+    ".mp4", ".mkv", ".webm", ".mov", ".m4v", ".ts", ".avi", ".flv",
+    ".m4a", ".mp3", ".opus", ".ogg", ".wav", ".aac", ".flac",
+}
+
+_CONTAINER_SUFFIXES = {
+    "matroska,webm": ".mkv",
+    "matroska": ".mkv",
+    "webm": ".webm",
+    "mov,mp4,m4a,3gp,3g2,mj2": ".mp4",
+    "mpegts": ".ts",
+    "avi": ".avi",
+    "flv": ".flv",
+}
+
 
 def _is_certificate_error(message: str) -> bool:
     """True when a download failed because the certificate did not match.
@@ -707,6 +722,58 @@ def _download_raretoon(
     )
 
 
+def _probe_container(path: Path) -> str:
+    """The container ffprobe reports for a media file."""
+    ffprobe = shutil.which("ffprobe")
+    if not ffprobe:
+        return ""
+    try:
+        completed = subprocess.run(
+            [
+                ffprobe,
+                "-v",
+                "error",
+                "-show_entries",
+                "format=format_name",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                str(path),
+            ],
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if completed.returncode != 0:
+        return ""
+    return (completed.stdout or b"").decode("utf-8", "replace").strip()
+
+
+def _normalise_media_suffix(path: Path) -> Path:
+    """Give a downloaded file the extension its container actually has.
+
+    A host that hands over a bare file link leaves yt-dlp without a container
+    to name the file after, and the episode lands on disk as
+    ``episode.unknown_video``.  The bytes are fine -- ffprobe reads them --
+    but the name is not: the merge script would tell the user to cat a file
+    called ``.unknown_video``, and the upload would go out as a document
+    instead of a video.
+    """
+    if path.suffix.lower() in _MEDIA_SUFFIXES:
+        return path
+    container = _probe_container(path)
+    target = _CONTAINER_SUFFIXES.get(container)
+    if not target:
+        return path
+    renamed = path.with_suffix(target)
+    try:
+        path.rename(renamed)
+    except OSError:
+        return path
+    return renamed
+
+
 def verify_media_file(path: Path, expected_size: Optional[int] = None) -> Optional[str]:
     """Return a complaint when *path* is not a usable media file."""
     try:
@@ -932,7 +999,7 @@ def _download_direct(
     final_path = _resolve_final_path(info, finished)
     if final_path is None or not final_path.exists():
         raise _download_error()("The download finished but no output file could be located.")
-    return final_path
+    return _normalise_media_suffix(final_path)
 
 def _resolve_final_path(info: Optional[Dict[str, Any]], finished: List[Path]) -> Optional[Path]:
     """Work out where the post-processed file ended up."""

@@ -465,3 +465,34 @@ def test_a_download_that_fails_for_another_reason_is_not_retried(tmp_path, monke
         )
 
     assert len(calls) == 1
+
+
+def test_a_file_without_a_real_extension_is_given_one(tmp_path, monkeypatch):
+    """A bare file link leaves yt-dlp with no container to name it after."""
+    target = tmp_path / "episode.unknown_video"
+    target.write_bytes(b"video" * 100)
+    monkeypatch.setattr(ytdlp_client, "_probe_container", lambda path: "matroska,webm")
+
+    renamed = ytdlp_client._normalise_media_suffix(target)
+
+    assert renamed.name == "episode.mkv"
+    assert renamed.exists()
+    assert not target.exists()
+
+
+def test_a_file_with_a_media_extension_is_left_alone(tmp_path, monkeypatch):
+    target = tmp_path / "episode.mkv"
+    target.write_bytes(b"video" * 100)
+    monkeypatch.setattr(
+        ytdlp_client, "_probe_container", lambda path: pytest.fail("should not probe")
+    )
+
+    assert ytdlp_client._normalise_media_suffix(target) == target
+
+
+def test_a_file_the_probe_cannot_read_is_left_alone(tmp_path, monkeypatch):
+    target = tmp_path / "episode.unknown_video"
+    target.write_bytes(b"not media")
+    monkeypatch.setattr(ytdlp_client, "_probe_container", lambda path: "")
+
+    assert ytdlp_client._normalise_media_suffix(target) == target
