@@ -43,7 +43,20 @@
   (51 episodes for `Black Clover` Season 01).
 - The Bot API poller and the MTProto uploader ran side by side in one event
   loop without a `getUpdates` conflict.
-- `pytest -q` - 221 passed, 2 skipped.
+- `pytest -q` - 222 passed, 2 skipped.
+
+### Deployment
+
+| Service | What | State |
+|---|---|---|
+| `universal-video-downloader` (`srv-dc4jmic9v7es73f7u1dg`) | The web app and the Telegram bot, deployed from the `main` branch | live, commit `31d4bd1` |
+| `chromium-remote-api-2` (`srv-dc5a6uui0phs73d0ibcg`) | The browser the downloader borrows for the pages that need JavaScript | live, wired through `UVD_REMOTE_BROWSER_URL` |
+| `etherealproxyfetch` (`srv-dc5uasdg1s2s73civ09g`) | The exit list the blocked hosts are read through | live, wired through `UVD_PROXY_FETCH_URL` |
+
+The environment variables of the service: `TELEGRAM_BOT_TOKEN`,
+`TELEGRAM_ALLOWED_CHATS`, `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`,
+`UVD_REMOTE_BROWSER_URL`, `UVD_PROXY_FETCH_URL` and `UVD_PROXY_FETCH_TOKEN`.
+`GET /api/health` reports `telegram: true` and `telegram_mtproto: true`.
 
 ## 2026-11-28 - Rare Toons catalogue, Telegram fix and UI polish
 
