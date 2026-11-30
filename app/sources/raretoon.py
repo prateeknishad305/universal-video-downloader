@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import html as html_lib
 import json
+import logging
 import re
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
@@ -23,6 +24,8 @@ from urllib.parse import quote as querylib_quote
 
 from .. import config
 from . import http, raretoon_hosts
+
+log = logging.getLogger(__name__)
 
 SITE = "rareanimes.foo"
 API_BASE = config.RARETOON_API_BASE
@@ -294,6 +297,50 @@ def _thumbnail_of(body: str) -> Optional[str]:
     return match.group(1) if match else None
 
 
+def _media_id_of(post: Dict[str, Any]) -> Optional[int]:
+    """Id of the featured image of a post, taken from its REST links."""
+    links = post.get("_links") or {}
+    entries = links.get("wp:featuredmedia") or []
+    for entry in entries:
+        href = str(entry.get("href") or "")
+        match = re.search(r"/media/(\d+)", href)
+        if match:
+            return int(match.group(1))
+    return None
+
+
+def _featured_images(
+    post_ids: List[int], *, timeout: int = 45
+) -> Dict[int, str]:
+    """Resolve the featured images of several posts in one request."""
+    if not post_ids:
+        return {}
+    url = (
+        f"{API_BASE}/media?include={','.join(str(item) for item in post_ids)}"
+        "&_fields=id,source_url"
+    )
+    try:
+        status, body, _ = http.fetch(url, timeout=timeout)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("the featured images could not be read: %s", exc)
+        return {}
+    if status >= 400:
+        return {}
+    try:
+        payload = json.loads(body)
+    except json.JSONDecodeError:
+        return {}
+    if not isinstance(payload, list):
+        return {}
+    found: Dict[int, str] = {}
+    for item in payload:
+        try:
+            found[int(item.get("id") or 0)] = str(item.get("source_url") or "")
+        except (TypeError, ValueError):
+            continue
+    return {key: value for key, value in found.items() if value}
+
+
 def search(query: str, *, page: int = 1, per_page: int = 20, timeout: int = 45) -> Dict[str, Any]:
     """Search the Rare Toons catalogue."""
     term = (query or "").strip()
@@ -302,7 +349,7 @@ def search(query: str, *, page: int = 1, per_page: int = 20, timeout: int = 45) 
 
     url = (
         f"{API_BASE}/posts?search={querylib_quote(term)}"
-        f"&per_page={per_page}&page={page}&_fields=id,slug,title,content,link"
+        f"&per_page={per_page}&page={page}&_fields=id,slug,title,content,link,_links"
     )
     try:
         status, body, _ = http.fetch(url, timeout=timeout)
@@ -319,6 +366,7 @@ def search(query: str, *, page: int = 1, per_page: int = 20, timeout: int = 45) 
         raise RareToonError("The catalogue returned an unexpected answer.")
 
     results: List[Dict[str, Any]] = []
+    missing_media: List[int] = []
     for post in payload:
         content = (post.get("content") or {}).get("rendered") or ""
         episodes = len(
@@ -328,6 +376,10 @@ def search(query: str, *, page: int = 1, per_page: int = 20, timeout: int = 45) 
                 re.I,
             )
         )
+        thumbnail = _thumbnail_of(content)
+        media_id = _media_id_of(post)
+        if not thumbnail and media_id:
+            missing_media.append(media_id)
         results.append(
             {
                 "id": int(post.get("id") or 0),
@@ -335,9 +387,18 @@ def search(query: str, *, page: int = 1, per_page: int = 20, timeout: int = 45) 
                 "title": _html_text((post.get("title") or {}).get("rendered") or ""),
                 "url": str(post.get("link") or ""),
                 "episodes": episodes,
-                "thumbnail": _thumbnail_of(content),
+                "thumbnail": thumbnail,
+                "media_id": media_id,
             }
         )
+
+    if missing_media:
+        images = _featured_images(missing_media, timeout=timeout)
+        for item in results:
+            if not item.get("thumbnail"):
+                media_id = item.get("media_id")
+                if media_id and images.get(media_id):
+                    item["thumbnail"] = images[media_id]
 
     return {"query": term, "page": page, "count": len(results), "results": results}
 

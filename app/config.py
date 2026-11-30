@@ -65,6 +65,12 @@ TELEGRAM_MAX_UPLOAD_MB = int(
     os.environ.get("TELEGRAM_MAX_UPLOAD_MB") or ("2000" if TELEGRAM_API_BASE else "50")
 )
 
+# Credentials of a Telegram application.  Together with the bot token they let
+# the bot speak MTProto directly, which lifts the upload limit of the hosted
+# Bot API from 50 MB to 2 GB.
+TELEGRAM_API_ID = int((os.environ.get("TELEGRAM_API_ID") or "0").strip() or 0)
+TELEGRAM_API_HASH = (os.environ.get("TELEGRAM_API_HASH") or "").strip() or None
+
 # Public base URL of this instance (used in Telegram messages).
 PUBLIC_URL = (os.environ.get("PUBLIC_URL") or "").strip().rstrip("/")
 

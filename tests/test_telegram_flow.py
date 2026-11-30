@@ -27,6 +27,7 @@ class FakeMessage:
         self.edits: list[str] = []
         self.documents: list[str] = []
         self.videos: list[str] = []
+        self.photos: list[str] = []
         self.captions: list[str] = []
         self.groups: list[list] = []
         self.markup = None
@@ -53,6 +54,13 @@ class FakeMessage:
     async def reply_video(self, video=None, caption=None, **kwargs):
         self.videos.append(str(video))
         self.captions.append(caption or "")
+        return self
+
+    async def reply_photo(self, photo=None, caption=None, reply_markup=None, **kwargs):
+        self.photos.append(str(photo))
+        self.captions.append(caption or "")
+        self.markup = reply_markup
+        self.markups.append(reply_markup)
         return self
 
     async def reply_media_group(self, media=None, **kwargs):
@@ -398,7 +406,68 @@ def test_episode_buttons_page_through_a_long_series(bot):
     assert rows[0][0]["data"] == "ep|10|plan123"
 
 
-def test_raretoon_command_offers_catalogue_results(bot, monkeypatch):
+def test_the_raretoon_button_starts_a_catalogue_search(bot, monkeypatch):
+    telegram, _ = bot
+
+    from app.sources import raretoon
+
+    monkeypatch.setattr(
+        raretoon,
+        "search",
+        lambda term, page=1, per_page=20, timeout=45: {
+            "query": term,
+            "page": page,
+            "count": 1,
+            "results": [
+                {
+                    "id": 1,
+                    "slug": "one-piece",
+                    "title": "One Piece",
+                    "url": "https://www.rareanimes.foo/one-piece/",
+                    "episodes": 10,
+                    "thumbnail": "https://www.rareanimes.foo/one-piece.jpg",
+                }
+            ],
+        },
+    )
+
+    class FakeContext:
+        def __init__(self):
+            self.user_data: dict = {}
+
+    context = FakeContext()
+
+    start = FakeUpdate("/start")
+    asyncio.run(telegram.on_start(start, context))
+    assert start.effective_message.markup is not None
+    rows = start.effective_message.markup.inline_keyboard
+    assert rows[0][0].callback_data == "menu|raretoon"
+
+    class FakeMenuQuery(FakeQuery):
+        def __init__(self, data: str):
+            super().__init__(data)
+            self.message = FakeMessage()
+
+    menu_query = FakeMenuQuery("menu|raretoon")
+    menu_update = FakeUpdate()
+    menu_update.callback_query = menu_query
+    asyncio.run(telegram.on_menu(menu_update, context))
+    assert context.user_data.get("raretoon_pending") is True
+
+    search_update = FakeUpdate("one piece")
+    asyncio.run(telegram.on_message(search_update, context))
+
+    assert context.user_data.get("raretoon_pending") is None
+    assert search_update.effective_message.photos
+    assert search_update.effective_message.photos[0].endswith("one-piece.jpg")
+    assert "One Piece" in search_update.effective_message.captions[-1]
+    assert search_update.effective_message.markup is not None
+    button = search_update.effective_message.markup.inline_keyboard[0][0]
+    assert button.text == "📺 Episodes"
+    assert button.callback_data.startswith("cat|0|")
+
+
+def test_a_catalogue_card_without_a_poster_is_sent_as_text(bot, monkeypatch):
     telegram, _ = bot
 
     from app.sources import raretoon
@@ -423,11 +492,150 @@ def test_raretoon_command_offers_catalogue_results(bot, monkeypatch):
         },
     )
 
-    class FakeContext:
-        args = ["one", "piece"]
+    message = FakeMessage()
+    asyncio.run(telegram._search_catalogue(message, "one piece"))
 
-    update = FakeUpdate("/raretoon one piece")
-    asyncio.run(telegram.on_raretoon(update, FakeContext()))
+    assert not message.photos
+    assert "One Piece" in message.replies[-1]
+    assert message.markup.inline_keyboard[0][0].callback_data.startswith("cat|0|")
 
-    assert update.effective_message.edits
-    assert "One Piece" in update.effective_message.markup.inline_keyboard[0][0].text
+
+def test_a_matroska_episode_is_remuxed_into_an_mp4_with_a_thumbnail(bot, monkeypatch, tmp_path):
+    telegram, _ = bot
+
+    source = tmp_path / "episode.mkv"
+    source.write_bytes(b"video-bytes")
+    converted = tmp_path / "episode.mp4"
+    converted.write_bytes(b"mp4-bytes")
+    thumb = tmp_path / "episode.thumb.jpg"
+    thumb.write_bytes(b"\xff\xd8jpeg")
+
+    monkeypatch.setattr(
+        "app.telegram_bot.media_convert.probe",
+        lambda path: {"container": "matroska,webm", "video_codec": "hevc", "audio_codec": "opus"},
+    )
+    monkeypatch.setattr("app.telegram_bot.media_convert.is_mp4", lambda path, info=None: False)
+    monkeypatch.setattr("app.telegram_bot.media_convert.to_mp4", lambda path, destination=None: converted)
+    monkeypatch.setattr(
+        "app.telegram_bot.media_convert.thumbnail_from_video", lambda path, destination=None: thumb
+    )
+
+    message = FakeMessage()
+    message.chat_id = 42
+    snapshot = {"id": "job1", "title": "Episode", "filename": "episode.mkv"}
+
+    asyncio.run(telegram._deliver(message, snapshot, source))
+
+    assert message.videos == [str(converted)]
+    assert message.documents == []
+    assert any("Preparing the episode as MP4" in edit for edit in message.edits)
+    assert message.edits[-1] == "✅ Sent."
+
+
+def test_a_big_episode_is_uploaded_over_mtproto(bot, monkeypatch, tmp_path):
+    telegram, _ = bot
+
+    source = tmp_path / "episode.mkv"
+    source.write_bytes(b"video-bytes")
+    thumb = tmp_path / "episode.thumb.jpg"
+    thumb.write_bytes(b"\xff\xd8jpeg")
+    sent = {}
+
+    async def fake_send_video(chat_id, path, caption=None, thumb=None, meta=None, on_progress=None):
+        sent["chat_id"] = chat_id
+        sent["path"] = path
+        sent["caption"] = caption
+        sent["thumb"] = thumb
+        sent["meta"] = meta
+        return object()
+
+    monkeypatch.setattr(
+        "app.telegram_bot.media_convert.probe",
+        lambda path: {
+            "container": "mov,mp4,m4a",
+            "video_codec": "h264",
+            "audio_codec": "aac",
+            "duration": 1386,
+            "width": 1920,
+            "height": 1080,
+        },
+    )
+    monkeypatch.setattr("app.telegram_bot.media_convert.is_mp4", lambda path, info=None: True)
+    monkeypatch.setattr(
+        "app.telegram_bot.media_convert.thumbnail_from_video", lambda path, destination=None: thumb
+    )
+    monkeypatch.setattr("app.telegram_bot.telegram_mtproto.available", lambda: True)
+    monkeypatch.setattr("app.telegram_bot.telegram_mtproto.send_video", fake_send_video)
+
+    message = FakeMessage()
+    message.chat_id = 42
+    snapshot = {"id": "job1", "title": "Episode", "filename": "episode.mkv"}
+
+    asyncio.run(telegram._deliver(message, snapshot, source))
+
+    assert sent["chat_id"] == 42
+    assert sent["path"] == source
+    assert sent["thumb"] == thumb
+    assert sent["meta"]["duration"] == 1386
+    assert message.videos == []
+    assert message.documents == []
+    assert any("MTProto" in edit for edit in message.edits)
+    assert message.edits[-1] == "✅ Sent."
+
+
+def test_a_failed_mtproto_upload_falls_back_to_the_bot_api(bot, monkeypatch, tmp_path):
+    telegram, _ = bot
+
+    source = tmp_path / "episode.mp4"
+    source.write_bytes(b"video-bytes")
+
+    async def fake_send_video(**kwargs):
+        raise RuntimeError("the connection died")
+
+    monkeypatch.setattr(
+        "app.telegram_bot.media_convert.probe",
+        lambda path: {"container": "mov,mp4,m4a", "video_codec": "h264", "audio_codec": "aac"},
+    )
+    monkeypatch.setattr("app.telegram_bot.media_convert.is_mp4", lambda path, info=None: True)
+    monkeypatch.setattr("app.telegram_bot.telegram_mtproto.available", lambda: True)
+    monkeypatch.setattr("app.telegram_bot.telegram_mtproto.send_video", fake_send_video)
+
+    message = FakeMessage()
+    message.chat_id = 42
+    snapshot = {"id": "job1", "title": "Episode", "filename": "episode.mp4"}
+
+    asyncio.run(telegram._deliver(message, snapshot, source))
+
+    assert message.videos == [str(source)]
+    assert message.edits[-1] == "✅ Sent."
+
+
+def test_the_temporary_mp4_and_thumbnail_are_removed_after_the_upload(bot, monkeypatch, tmp_path):
+    telegram, _ = bot
+
+    source = tmp_path / "episode.mkv"
+    source.write_bytes(b"video-bytes")
+    converted = tmp_path / "episode.mp4"
+    converted.write_bytes(b"mp4-bytes")
+    thumb = tmp_path / "episode.thumb.jpg"
+    thumb.write_bytes(b"\xff\xd8jpeg")
+
+    monkeypatch.setattr(
+        "app.telegram_bot.media_convert.probe",
+        lambda path: {"container": "matroska,webm", "video_codec": "hevc", "audio_codec": "opus"},
+    )
+    monkeypatch.setattr("app.telegram_bot.media_convert.is_mp4", lambda path, info=None: False)
+    monkeypatch.setattr("app.telegram_bot.media_convert.to_mp4", lambda path, destination=None: converted)
+    monkeypatch.setattr(
+        "app.telegram_bot.media_convert.thumbnail_from_video", lambda path, destination=None: thumb
+    )
+
+    message = FakeMessage()
+    message.chat_id = 42
+    snapshot = {"id": "job1", "title": "Episode", "filename": "episode.mkv"}
+
+    asyncio.run(telegram._deliver(message, snapshot, source))
+
+    assert not converted.exists()
+    assert not thumb.exists()
+    assert source.exists()

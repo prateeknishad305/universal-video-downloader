@@ -10,6 +10,9 @@ curl_cffi>=0.7.0
 
 # Optional Telegram bot front end
 python-telegram-bot>=21.0
+# MTProto client used only to upload episode files up to 2 GB, which the
+# hosted Bot API cannot do (it stops at 50 MB).
+pyrogram>=2.0.106
 
 # Optional MongoDB job history
 pymongo>=4.6

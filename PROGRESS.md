@@ -1,5 +1,50 @@
 # Progress
 
+## 2026-11-30 - Telegram MP4 delivery, MTProto uploads and the Rare Toons button flow
+
+### Modules
+
+| Module | What it does | State |
+|---|---|---|
+| `app/media_convert.py` | New. `probe`, `to_mp4` (stream-copy remux, libx264 only when the codecs do not fit), `thumbnail_from_video` (320 px JPEG) and `thumbnail_from_image` | done |
+| `app/telegram_mtproto.py` | New. A lazy Pyrogram client (`no_updates=True`) that uploads a local file as a streaming video of up to 2 GB | done |
+| `app/telegram_bot.py` | The catalogue is reached through a button, the results arrive as poster cards with an `Episodes` button, and a finished file is remuxed into an MP4 with a thumbnail before it is sent | done |
+| `app/sources/raretoon.py` | The catalogue search falls back to the WordPress featured image, so a series without a picture in its text still shows a poster | done |
+| `app/config.py` | `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` for the MTProto uploader | done |
+
+### Endpoints
+
+| Endpoint | Change |
+|---|---|
+| `GET /api/catalogue/search` | Unchanged, the posters behind the Telegram cards come from the same posts |
+
+### Fixes on this date
+
+- The bot only knew the `/raretoon <title>` command. It now shows a
+  `⭐ Rare Toons` button under `/start`; pressing it asks for a title and
+  answers with one card per match (poster, episode count, `📺 Episodes`
+  button). The button opens the episode list of that series.
+- A finished `.mkv` went out as a document, which Telegram cannot play in the
+  chat. It is remuxed into an MP4 now (the video stream is copied, not
+  re-encoded) and sent with a frame of it as the thumbnail.
+- The hosted Bot API stops at 50 MB, which is smaller than one episode. With
+  Telegram application credentials the bot speaks MTProto and sends up to
+  2 GB in one message. Without them it still falls back to the 45 MB parts.
+- A failed status edit after a successful upload made the bot send the file
+  a second time. The upload and the status edit are separate now.
+
+### Live state from this machine
+
+- A Rare Toons episode (`Black Clover` S01E01, 206463858 bytes) downloads,
+  is remuxed into an MP4 of 217591949 bytes and a thumbnail of 6864 bytes.
+- The upload over MTProto reached the chat as message 171: `video/mp4`,
+  217591949 bytes, 1430 s, 1920x1080, `supports_streaming`, one thumbnail.
+- The catalogue answered with real posters and a working episode list
+  (51 episodes for `Black Clover` Season 01).
+- The Bot API poller and the MTProto uploader ran side by side in one event
+  loop without a `getUpdates` conflict.
+- `pytest -q` - 221 passed, 2 skipped.
+
 ## 2026-11-28 - Rare Toons catalogue, Telegram fix and UI polish
 
 ### Modules

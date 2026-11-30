@@ -19,6 +19,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from . import config
 from . import fileparts
+from . import media_convert
+from . import telegram_mtproto
 from .jobs import JobManager
 
 log = logging.getLogger(__name__)
@@ -54,11 +56,13 @@ except Exception:  # pragma: no cover
 
 
 TELEGRAM_UPLOAD_LIMIT_MB = 50  # Bot API limit for sendDocument / sendVideo
+MT_PROTO_LIMIT_MB = 2000  # MTProto (a bot logged in on the client protocol) limit
 _URL_RE = re.compile(r"https?://[^\s<>\"']+")
 _VIDEO_SUFFIXES = {".mp4", ".webm", ".mov", ".m4v"}
 _PROGRESS_INTERVAL = 1.0
 _PART_SIZE_MB = 45
 _UPLOAD_ATTEMPTS = 3
+_CATALOGUE_CARDS = 8
 
 
 # --------------------------------------------------------------------------- #
@@ -160,12 +164,27 @@ def build_episode_buttons(
 
 
 def build_catalogue_buttons(results: List[Dict[str, Any]], plan_id: str) -> List[List[Dict[str, str]]]:
-    """Inline-keyboard rows for a Rare Toons catalogue search."""
+    """Inline-keyboard rows for a Rare Toons catalogue search.
+
+    Every result gets its own row and its own ``EP`` button: pressing it opens
+    the episode list of that series.
+    """
     rows: List[List[Dict[str, str]]] = []
     for index, item in enumerate(results):
         title = str(item.get("title") or item.get("slug") or index + 1)
-        rows.append([{"text": f"⭐ {title}"[:60], "data": f"cat|{index}|{plan_id}"[:64]}])
+        rows.append([{"text": f"📺 Ep - {title}"[:60], "data": f"cat|{index}|{plan_id}"[:64]}])
     return rows
+
+
+def build_start_buttons() -> List[List[Dict[str, str]]]:
+    """Inline-keyboard rows shown under the welcome message."""
+    return [
+        [{"text": "⭐ Rare Toons", "data": "menu|raretoon"}],
+        [
+            {"text": "🌐 Sites", "data": "menu|sites"},
+            {"text": "📂 History", "data": "menu|history"},
+        ],
+    ]
 
 
 def format_progress(job: Dict[str, Any]) -> str:
@@ -264,16 +283,24 @@ class TelegramDownloadBot:
     async def on_start(self, update: Any, context: Any) -> None:
         if not self._authorised(update):
             return
+        rows = build_start_buttons()
+        keyboard = InlineKeyboardMarkup(
+            [
+                [InlineKeyboardButton(button["text"], callback_data=button["data"]) for button in row]
+                for row in rows
+            ]
+        )
         await self._reply(
             update,
             "👋 Send me a link and I will download it for you.\n\n"
             "I support 1,700+ sites, including toonworld4all.me, rareanimes.foo, "
             "YouTube, TikTok, X/Twitter, Instagram and more.\n\n"
+            "Tap ⭐ Rare Toons to browse the anime catalogue, or just paste a link.\n\n"
             "Commands:\n"
             "/help - how to use me\n"
             "/sites - how many sites are supported\n"
-            "/raretoon <title> - search the Rare Toons catalogue\n"
             "/history - your recent downloads",
+            reply_markup=keyboard,
         )
 
     async def on_help(self, update: Any, context: Any) -> None:
@@ -284,8 +311,8 @@ class TelegramDownloadBot:
             "🛠️ How to use me:\n\n"
             "1. Send a link (or any message containing a link).\n"
             "2. Pick a quality from the buttons.\n"
-            "3. I download it and upload the file here.\n\n"
-            "⭐ Use /raretoon <title> to browse the Rare Toons catalogue.\n"
+            "3. I download it and upload the file here as an MP4.\n\n"
+            "⭐ Tap the Rare Toons button on /start to browse the catalogue.\n"
             "💡 For a playlist, send the season link and choose an episode.\n"
             "🛑 Every download shows its job id - send /cancel <id> to stop it.",
         )
@@ -310,23 +337,46 @@ class TelegramDownloadBot:
             lines.append(f"- {item.get('title') or item.get('id')} [{item.get('status')}]")
         await self._reply(update, "\n".join(lines))
 
-    async def on_raretoon(self, update: Any, context: Any) -> None:
-        """Search the Rare Toons catalogue and offer the results."""
+    async def on_menu(self, update: Any, context: Any) -> None:
+        """Handle the buttons under the welcome message."""
+        query = getattr(update, "callback_query", None)
+        if query is None:
+            return
         if not self._authorised(update):
+            await query.answer("Not authorised.", show_alert=True)
             return
-        message = getattr(update, "effective_message", None)
-        if message is None:
-            return
-        query = (getattr(context, "args", None) or [])
-        term = " ".join(query).strip()
-        if not term:
-            await self._reply(
-                update,
-                "⭐ Usage: /raretoon <title>\n\n"
-                "Example: /raretoon one piece",
-            )
+        await query.answer()
+        parts = (query.data or "").split("|")
+        action = parts[1] if len(parts) > 1 else ""
+
+        if action == "sites":
+            from .ytdlp_client import supported_extractors
+
+            names = await asyncio.to_thread(supported_extractors)
+            await query.message.reply_text(f"🌐 I can handle {len(names)} different sites.")
             return
 
+        if action == "history":
+            history = self.manager.history(limit=10)
+            if not history:
+                await query.message.reply_text("📭 No downloads yet.")
+                return
+            lines = ["📂 Your recent downloads:"]
+            for item in history:
+                lines.append(f"- {item.get('title') or item.get('id')} [{item.get('status')}]")
+            await query.message.reply_text("\n".join(lines))
+            return
+
+        if action == "raretoon":
+            data = getattr(context, "user_data", None)
+            if data is not None:
+                data["raretoon_pending"] = True
+            await query.message.reply_text(
+                "⭐ Send me the title you are looking for.\n\nExample: black clover"
+            )
+
+    async def _search_catalogue(self, message: Any, term: str) -> None:
+        """Search the Rare Toons catalogue and send one card per result."""
         from .sources import raretoon
 
         status = await message.reply_text(f"🔎 Searching for {term}...")
@@ -343,27 +393,63 @@ class TelegramDownloadBot:
 
         plan = {"kind": "raretoon_search", "results": results, "query": term}
         plan_id = self.manager.store_plan(plan)
-        rows = build_catalogue_buttons(results, plan_id)
+        await status.edit_text(
+            f"⭐ *{term}* - {len(results)} match(es).\n"
+            "Tap 📺 Episodes under a poster to open its episode list."
+        )
+        for index, item in enumerate(results[:_CATALOGUE_CARDS]):
+            await self._send_catalogue_card(message, item, index, plan_id)
+
+    async def _send_catalogue_card(
+        self, message: Any, item: Dict[str, Any], index: int, plan_id: str
+    ) -> Any:
+        """Send a poster with an ``Episodes`` button underneath it."""
+        title = str(item.get("title") or item.get("slug") or index + 1)
+        caption = f"⭐ {title}"
+        episodes = item.get("episodes")
+        if episodes:
+            caption += f"\n🎞️ {episodes} episodes"
         keyboard = InlineKeyboardMarkup(
             [
-                [InlineKeyboardButton(button["text"], callback_data=button["data"]) for button in row]
-                for row in rows
+                [
+                    InlineKeyboardButton(
+                        "📺 Episodes", callback_data=f"cat|{index}|{plan_id}"[:64]
+                    )
+                ]
             ]
         )
-        await status.edit_text(
-            f"⭐ *{term}*\n{len(results)} match(es) in the Rare Toons catalogue.\n\nPick a series:",
-            reply_markup=keyboard,
-        )
+        thumbnail = item.get("thumbnail")
+        if thumbnail:
+            try:
+                return await message.reply_photo(
+                    photo=thumbnail, caption=caption, reply_markup=keyboard
+                )
+            except Exception as exc:  # noqa: BLE001
+                log.warning("the poster for %s could not be sent: %s", title, exc)
+        return await message.reply_text(caption, reply_markup=keyboard)
 
     # -- link handling ---------------------------------------------------- #
-    async def _offer(self, message: Any, analysis: Dict[str, Any], plan_id: str) -> None:
-        """Show the episode or quality keyboard for an analysed item."""
+    async def _offer(
+        self, message: Any, analysis: Dict[str, Any], plan_id: str, edit: bool = True
+    ) -> None:
+        """Show the episode or quality keyboard for an analysed item.
+
+        ``edit`` rewrites the given message (it carries text); ``edit=False``
+        sends a fresh message instead, which is needed when the message the
+        button hangs off is a photo and cannot be turned into text.
+        """
         summary = describe_analysis(analysis)
+
+        async def show(text: str, keyboard: Any) -> None:
+            if edit:
+                await message.edit_text(text, reply_markup=keyboard)
+            else:
+                await message.reply_text(text, reply_markup=keyboard)
 
         if analysis.get("kind") == "playlist":
             rows = build_episode_buttons(analysis, plan_id)
             if not rows:
-                await message.edit_text("❌ That playlist is empty.")
+                await show("❌ That playlist is empty.", None)
                 return
             keyboard = InlineKeyboardMarkup(
                 [
@@ -371,12 +457,12 @@ class TelegramDownloadBot:
                     for row in rows
                 ]
             )
-            await message.edit_text(f"{summary}\n\n🎞️ Pick an episode:", reply_markup=keyboard)
+            await show(f"{summary}\n\n🎞️ Pick an episode:", keyboard)
             return
 
         rows = build_quality_buttons(analysis, plan_id)
         if not rows:
-            await message.edit_text("❌ That link has no downloadable formats.")
+            await show("❌ That link has no downloadable formats.", None)
             return
         keyboard = InlineKeyboardMarkup(
             [
@@ -384,7 +470,7 @@ class TelegramDownloadBot:
                 for row in rows
             ]
         )
-        await message.edit_text(f"{summary}\n\n⚡ Pick a quality:", reply_markup=keyboard)
+        await show(f"{summary}\n\n⚡ Pick a quality:", keyboard)
 
     async def on_message(self, update: Any, context: Any) -> None:
         if not self._authorised(update):
@@ -392,6 +478,14 @@ class TelegramDownloadBot:
         message = getattr(update, "effective_message", None)
         if message is None or not message.text:
             return
+
+        data = getattr(context, "user_data", None)
+        if data is not None and data.pop("raretoon_pending", False):
+            term = message.text.strip()
+            if term and not extract_url(term) and not term.startswith("/"):
+                await self._search_catalogue(message, term)
+                return
+
         url = extract_url(message.text)
         if not url:
             return
@@ -441,20 +535,20 @@ class TelegramDownloadBot:
             results = plan.get("results") or []
             index = int(value)
             if index >= len(results):
-                await query.edit_message_text("⚠️ That entry is no longer available.")
+                await query.message.reply_text("⚠️ That entry is no longer available.")
                 return
             url = results[index].get("url")
             if not url:
-                await query.edit_message_text("⚠️ That entry has no link.")
+                await query.message.reply_text("⚠️ That entry has no link.")
                 return
-            await query.edit_message_text("🔎 Reading the series...")
+            await query.message.reply_text("🔎 Reading the series...")
             try:
                 analysis = await asyncio.to_thread(self.manager.analyse, url)
             except Exception as exc:  # noqa: BLE001
-                await query.edit_message_text(f"❌ Could not read that series.\n\n{exc}")
+                await query.message.reply_text(f"❌ Could not read that series.\n\n{exc}")
                 return
             new_plan_id = self.manager.store_plan(analysis)
-            await self._offer(query.message, analysis, new_plan_id)
+            await self._offer(query.message, analysis, new_plan_id, edit=False)
             return
 
         if kind == "epnext":
@@ -580,37 +674,107 @@ class TelegramDownloadBot:
             await message.edit_text("❌ The file disappeared before it could be sent.")
             return
 
-        size = snapshot.get("total_bytes") or path.stat().st_size
-        limit_mb = config.TELEGRAM_MAX_UPLOAD_MB or TELEGRAM_UPLOAD_LIMIT_MB
-        if not can_upload(size, limit_mb):
-            if config.TELEGRAM_API_BASE:
-                link = f"{self.web_url}/api/jobs/{snapshot['id']}/file" if self.web_url else ""
-                hint = (
-                    f"\n\n🔗 Grab it from the web interface instead:\n{link}"
-                    if link
-                    else "\n\n🔗 Raise TELEGRAM_MAX_UPLOAD_MB or use a local Bot API server."
-                )
-                await message.edit_text(
-                    f"⚠️ The file is {format_size(size)}, which is larger than the "
-                    f"{limit_mb} MB Telegram upload limit.{hint}"
-                )
-                return
-            await self._send_parts(message, path, snapshot, limit_mb)
-            return
+        await self._deliver(message, snapshot, path)
 
+    async def _deliver(self, message: Any, snapshot: Dict[str, Any], path: Path) -> None:
+        """Turn the finished file into an MP4 and send it with a thumbnail."""
         caption = format_caption(snapshot)
+        info: Dict[str, Any] = {}
+        media_path = path
+        thumb: Optional[Path] = None
+        temporary: List[Path] = []
+
         try:
-            if path.suffix.lower() in _VIDEO_SUFFIXES:
-                await message.reply_video(
-                    video=str(path),
-                    caption=caption,
-                    supports_streaming=True,
+            if media_convert.available():
+                info = await asyncio.to_thread(media_convert.probe, path)
+                if info.get("video_codec") and not media_convert.is_mp4(path, info):
+                    try:
+                        await message.edit_text(
+                            "🔧 Preparing the episode as MP4...", reply_markup=None
+                        )
+                    except Exception:  # pragma: no cover
+                        pass
+                    converted = await asyncio.to_thread(media_convert.to_mp4, path)
+                    if converted is not None:
+                        media_path = converted
+                        if converted != path:
+                            temporary.append(converted)
+                        info = await asyncio.to_thread(media_convert.probe, converted) or info
+
+            size = media_path.stat().st_size
+            if info.get("video_codec"):
+                thumb = await asyncio.to_thread(media_convert.thumbnail_from_video, media_path)
+                if thumb is not None and thumb.parent == media_path.parent:
+                    temporary.append(thumb)
+
+            if telegram_mtproto.available() and size <= MT_PROTO_LIMIT_MB * 1024 * 1024:
+                chat_id = getattr(message, "chat_id", None)
+                if chat_id is not None:
+                    try:
+                        await message.edit_text(
+                            "⬆️ Uploading the episode via MTProto...", reply_markup=None
+                        )
+                    except Exception:  # pragma: no cover
+                        pass
+                    try:
+                        await telegram_mtproto.send_video(
+                            chat_id=chat_id,
+                            path=media_path,
+                            caption=caption,
+                            thumb=thumb,
+                            meta=info,
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        log.warning("the MTProto upload failed, falling back: %s", exc)
+                    else:
+                        try:
+                            await message.edit_text("✅ Sent.", reply_markup=None)
+                        except Exception:  # pragma: no cover
+                            pass
+                        return
+
+            limit_mb = config.TELEGRAM_MAX_UPLOAD_MB or TELEGRAM_UPLOAD_LIMIT_MB
+            if not can_upload(size, limit_mb):
+                if config.TELEGRAM_API_BASE:
+                    link = (
+                        f"{self.web_url}/api/jobs/{snapshot['id']}/file" if self.web_url else ""
+                    )
+                    hint = (
+                        f"\n\n🔗 Grab it from the web interface instead:\n{link}"
+                        if link
+                        else "\n\n🔗 Raise TELEGRAM_MAX_UPLOAD_MB or use a local Bot API server."
+                    )
+                    await message.edit_text(
+                        f"⚠️ The file is {format_size(size)}, which is larger than the "
+                        f"{limit_mb} MB Telegram upload limit.{hint}"
+                    )
+                    return
+                await self._send_parts(message, media_path, snapshot, limit_mb)
+                return
+
+            try:
+                if media_path.suffix.lower() in _VIDEO_SUFFIXES:
+                    kwargs: Dict[str, Any] = {
+                        "video": str(media_path),
+                        "caption": caption,
+                        "supports_streaming": True,
+                    }
+                    if thumb is not None:
+                        kwargs["thumbnail"] = InputFile(str(thumb))
+                    await message.reply_video(**kwargs)
+                else:
+                    await message.reply_document(document=str(media_path), caption=caption)
+                await message.edit_text("✅ Sent.", reply_markup=None)
+            except Exception as exc:  # noqa: BLE001
+                await message.edit_text(
+                    f"❌ Could not upload the file: {exc}", reply_markup=None
                 )
-            else:
-                await message.reply_document(document=str(path), caption=caption)
-            await message.edit_text("✅ Sent.", reply_markup=None)
-        except Exception as exc:  # noqa: BLE001
-            await message.edit_text(f"❌ Could not upload the file: {exc}", reply_markup=None)
+        finally:
+            for item in temporary:
+                try:
+                    item.unlink()
+                except OSError:
+                    pass
 
     async def _send_parts(
         self,
@@ -744,7 +908,7 @@ def build_application(manager: JobManager, web_url: str = "") -> Optional[Any]:
     application.add_handler(CommandHandler("sites", bot.on_sites))
     application.add_handler(CommandHandler("history", bot.on_history))
     application.add_handler(CommandHandler("cancel", bot.on_cancel))
-    application.add_handler(CommandHandler("raretoon", bot.on_raretoon))
+    application.add_handler(CallbackQueryHandler(bot.on_menu, pattern=r"^menu\|"))
     application.add_handler(CallbackQueryHandler(bot.on_quality))
     application.add_handler(CommandHandler("download", bot.on_message))
     # A pasted link is the normal way to use the bot, so every message that
@@ -781,5 +945,9 @@ async def stop_bot(application: Optional[Any]) -> None:
         await application.updater.stop()
         await application.stop()
         await application.shutdown()
+    except Exception:  # pragma: no cover - best effort
+        pass
+    try:
+        await telegram_mtproto.stop()
     except Exception:  # pragma: no cover - best effort
         pass

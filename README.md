@@ -154,6 +154,8 @@ Everything is controlled by environment variables (see `.env.example`):
 | `TELEGRAM_ALLOWED_CHATS` | *(empty)* | Comma separated chat ids allowed to use the bot |
 | `TELEGRAM_API_BASE` | *(empty)* | Base URL of a self-hosted Bot API server (accepts files up to 2 GB) |
 | `TELEGRAM_MAX_UPLOAD_MB` | `50` | Telegram's own upload limit (`2000` when `TELEGRAM_API_BASE` is set) |
+| `TELEGRAM_API_ID` | *(empty)* | Telegram application id; with the hash it lifts the upload limit to 2 GB |
+| `TELEGRAM_API_HASH` | *(empty)* | Telegram application hash from [my.telegram.org](https://my.telegram.org) |
 | `PUBLIC_URL` | *(empty)* | Public base URL, used in bot messages |
 | `UVD_BROWSER_ENABLED` | `1` | Set to `0` to run without the browser route |
 | `UVD_REMOTE_BROWSER_URL` | *(empty)* | Remote Chromium service for deployments without a local browser |
@@ -377,27 +379,53 @@ Talk to [@BotFather](https://t.me/BotFather) to get a token, then send a link:
 |---|---|
 | `/start`, `/help` | Usage instructions |
 | `/sites` | How many sites are supported |
-| `/raretoon <title>` | Search the Rare Toons catalogue and pick a series |
+| `⭐ Rare Toons` button | Search the Rare Toons catalogue - send a title afterwards |
 | `/history` | Your recent downloads |
 | `/cancel <job-id>` | Stop a running download |
 | Send a link | The qualities appear as inline buttons |
 | Pick a quality | The download starts and the message becomes a live progress bar |
-| Finished | The file is uploaded back into the chat (video or document) |
+| Finished | The file is uploaded back into the chat as an MP4 with a thumbnail |
 
 A pasted link is enough - no command needed. For a season page the bot lists
 the episodes as buttons (paged, ten at a time), so a whole season can be pulled
 one episode at a time. Every running download shows its job id and a cancel
 button.
 
-**Big files**
+**The Rare Toons catalogue**
 
-Telegram's own cloud Bot API refuses uploads above 50 MB. The bot does not
-give up there, it splits the file into raw byte parts of 45 MB and sends every
-part as its own message. One part per request, because the Bot API refuses a
-multipart body that carries more than one big file ("Request Entity Too
-Large"). The parts are the bytes of the original file, so joining them
-restores it exactly - no re-encode and no quality loss. The bot sends a
-`merge.sh` script with them:
+`/start` shows a `⭐ Rare Toons` button. Press it, type a title (`black
+clover`), and the bot answers with one card per match: the poster of the
+series, the number of episodes and a `📺 Episodes` button underneath. Pressing
+that button opens the episode list of that series, and every episode has its
+own download button. The posters come from the WordPress featured image of the
+post, so a series without a picture in its text still shows one.
+
+**Big files and MP4**
+
+Telegram only plays MPEG4 videos, so an episode that arrives as a Matroska
+file is remuxed into an MP4 before it is sent. The video stream is copied bit
+for bit and only the container is rewritten, which takes about a minute for a
+full episode instead of the half an hour a re-encode needs; a frame is
+grabbed from it and sent along as the thumbnail.
+
+The hosted Bot API refuses uploads above 50 MB, which is smaller than a single
+episode. When the bot has Telegram application credentials it speaks MTProto
+directly and sends the whole episode - up to 2 GB - as one streaming video:
+
+```bash
+TELEGRAM_BOT_TOKEN=... TELEGRAM_API_ID=... TELEGRAM_API_HASH=... ./run.sh
+```
+
+The api id and hash come from [my.telegram.org](https://my.telegram.org) and are
+free. The bot uses them for uploading only; the updates are still read over
+the normal Bot API long polling, so both run side by side.
+
+Without those credentials the bot does not give up, it splits the file into raw
+byte parts of 45 MB and sends every part as its own message. One part per
+request, because the Bot API refuses a multipart body that carries more than
+one big file ("Request Entity Too Large"). The parts are the bytes of the
+original file, so joining them restores it exactly - no re-encode and no
+quality loss. The bot sends a `merge.sh` script with them:
 
 ```bash
 sh merge.sh
@@ -732,7 +760,7 @@ of the rendered page.
 | `https://www.rareanimes.foo/<series>/` | The series as a playlist of episodes |
 | `https://www.rareanimes.foo/<series>/episode/<n>/?variant=<label>` | One episode with all its qualities |
 | The UI button "RareToon" | A catalogue search, then the same episode list |
-| `/raretoon <title>` in Telegram | The same catalogue search from the chat |
+| `⭐ Rare Toons` button in Telegram | The same catalogue search from the chat, one poster per match |
 
 **How it works**
 
