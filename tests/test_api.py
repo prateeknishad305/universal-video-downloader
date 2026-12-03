@@ -173,7 +173,8 @@ def test_job_runs_to_completion_and_serves_file(client, monkeypatch):
     monkeypatch.setattr(ytdlp_client, "analyze", lambda url: dict(VIDEO_ANALYSIS))
 
     def fake_download(url, *, outtmpl, selector, mode="video", subtitles=False,
-                      on_progress=None, on_log=None, should_cancel=None):
+                      on_progress=None, on_log=None, should_cancel=None,
+                      subtitle_lang=None, sponsorblock=False):
         assert selector  # a real selector is always provided
         target = Path(outtmpl.replace(".%(ext)s", ".mp4"))
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -222,7 +223,8 @@ def test_file_endpoint_rejects_unfinished_job(client, monkeypatch):
     monkeypatch.setattr(ytdlp_client, "analyze", lambda url: dict(VIDEO_ANALYSIS))
 
     def slow_download(url, *, outtmpl, selector, mode="video", subtitles=False,
-                      on_progress=None, on_log=None, should_cancel=None):
+                      on_progress=None, on_log=None, should_cancel=None,
+                      subtitle_lang=None, sponsorblock=False):
         for _ in range(100):
             time.sleep(0.05)
         raise AssertionError("should not finish")
@@ -239,7 +241,8 @@ def test_cancel_marks_job_cancelled(client, monkeypatch):
     monkeypatch.setattr(ytdlp_client, "analyze", lambda url: dict(VIDEO_ANALYSIS))
 
     def slow_download(url, *, outtmpl, selector, mode="video", subtitles=False,
-                      on_progress=None, on_log=None, should_cancel=None):
+                      on_progress=None, on_log=None, should_cancel=None,
+                      subtitle_lang=None, sponsorblock=False):
         for _ in range(100):
             if should_cancel and should_cancel():
                 raise ytdlp_client.CancelledError("Download cancelled by the user.")
@@ -277,7 +280,8 @@ def test_download_stops_when_the_disk_runs_out_of_space(client, monkeypatch):
     monkeypatch.setattr("app.jobs._disk_free_mb", lambda: next(readings, 10))
 
     def fake_download(url, *, outtmpl, selector, mode="video", subtitles=False,
-                      on_progress=None, on_log=None, should_cancel=None):
+                      on_progress=None, on_log=None, should_cancel=None,
+                      subtitle_lang=None, sponsorblock=False):
         if on_progress:
             on_progress({"downloaded_bytes": 10, "total_bytes": 1000,
                          "speed": 1000.0, "eta": 1})

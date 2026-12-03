@@ -12,6 +12,7 @@ library into three predictable operations:
 
 from __future__ import annotations
 
+import logging
 import re
 import shutil
 import subprocess
@@ -20,7 +21,9 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import config
-from .sources import multimovies, raretoon, toonworld
+from .sources import multimovies, raretoon, toonworld, youtube
+
+log = logging.getLogger(__name__)
 
 __all__ = [
     "CancelledError",
@@ -424,6 +427,18 @@ def analyze(url: str) -> Dict[str, Any]:
             except Exception as exc:  # noqa: BLE001
                 raise _download_error()(str(exc)) from exc
 
+    if youtube.matches(url):
+        try:
+            return youtube.probe(url)
+        except youtube.YouTubeError:
+            # The message is already written for the user, so it is passed on
+            # as it is instead of being wrapped in an extractor error.
+            raise
+        except Exception as exc:  # noqa: BLE001
+            # An unexpected failure falls back to the generic engine, which
+            # knows every site the installed yt-dlp ships.
+            log.warning("The native YouTube probe failed: %s", exc)
+
     opts = base_opts()
     opts.update(
         {
@@ -502,13 +517,31 @@ def download_media(
     on_progress: Optional[Callable[[Dict[str, Any]], None]] = None,
     on_log: Optional[Callable[[str, str], None]] = None,
     should_cancel: Optional[Callable[[], bool]] = None,
+    subtitle_lang: Optional[str] = None,
+    sponsorblock: bool = False,
 ) -> Path:
     """Download one media item and return the path of the finished file.
 
     ``selector`` is either a regular yt-dlp format selector or a
     ``toonworld:<quality-id>`` selector, in which case every host offered for
-    that quality is tried in turn until one delivers the file.
+    that quality is tried in turn until one delivers the file.  A
+    ``youtube:<quality-id>`` selector asks the YouTube source for the
+    formats of that quality, and the codec families are tried one after the
+    other.
     """
+    if selector.startswith("youtube:"):
+        return _download_youtube(
+            url,
+            selector.split(":", 1)[1],
+            outtmpl=outtmpl,
+            mode=mode,
+            subtitles=subtitles,
+            on_progress=on_progress,
+            on_log=on_log,
+            should_cancel=should_cancel,
+            subtitle_lang=subtitle_lang,
+            sponsorblock=sponsorblock,
+        )
     if selector.startswith("toonworld:"):
         return _download_toonworld(
             url,
@@ -564,6 +597,7 @@ def _download_source_list(
     on_log: Optional[Callable[[str, str], None]],
     should_cancel: Optional[Callable[[], bool]],
     label: str = "host",
+    subtitle_lang: Optional[str] = None,
 ) -> Path:
     """Try each candidate source in turn until one delivers the file."""
     failures: List[str] = []
@@ -593,14 +627,16 @@ def _download_source_list(
                 path = _download_direct(
                     destination,
                     outtmpl=outtmpl,
-                    selector="bestvideo+bestaudio/best",
+                    selector=source.get("selector") or "bestvideo+bestaudio/best",
                     mode=mode,
                     subtitles=subtitles,
                     on_progress=on_progress,
                     on_log=on_log,
                     should_cancel=should_cancel,
-                    impersonate="chrome",
+                    impersonate=source.get("impersonate", "chrome"),
                     referer=source.get("referer"),
+                    extra_opts=source.get("extra_opts"),
+                    subtitle_lang=subtitle_lang,
                 )
             if source.get("expected_size") is not None:
                 problem = verify_media_file(path, source.get("expected_size"))
@@ -631,9 +667,11 @@ def _download_source_list(
                         on_progress=on_progress,
                         on_log=on_log,
                         should_cancel=should_cancel,
-                        impersonate="chrome",
+                        impersonate=source.get("impersonate", "chrome"),
                         use_ffmpeg=True,
                         referer=source.get("referer"),
+                        extra_opts=source.get("extra_opts"),
+                        subtitle_lang=subtitle_lang,
                     )
                 except CancelledError:
                     raise
@@ -720,6 +758,55 @@ def _download_raretoon(
         should_cancel=should_cancel,
         label="host",
     )
+
+
+def _download_youtube(
+    url: str,
+    quality_id: str,
+    *,
+    outtmpl: str,
+    mode: str = "video",
+    subtitles: bool = False,
+    on_progress: Optional[Callable[[Dict[str, Any]], None]] = None,
+    on_log: Optional[Callable[[str, str], None]] = None,
+    should_cancel: Optional[Callable[[], bool]] = None,
+    subtitle_lang: Optional[str] = None,
+    sponsorblock: bool = False,
+) -> Path:
+    """Download a YouTube video, falling back between the codec families.
+
+    YouTube offers every height in several codec families, and the one that
+    fits a device best is not always the one that downloads.  H.264 plays
+    everywhere, so it is tried first, then VP9 and AV1, and finally the
+    plain quality selectors for a video that only offers a progressive file.
+    """
+    extra: Dict[str, Any] = dict(youtube.extractor_args())
+    categories = youtube.sponsorblock_categories() if sponsorblock else []
+    if categories:
+        extra["postprocessors"] = [{"key": "SponsorBlock", "categories": categories}]
+
+    sources = youtube.resolve_sources(url, quality_id)
+    for source in sources:
+        merged = dict(source.get("extra_opts") or {})
+        merged.update(extra)
+        source["extra_opts"] = merged
+
+    try:
+        return _download_source_list(
+            sources,
+            outtmpl=outtmpl,
+            mode=mode,
+            subtitles=subtitles,
+            on_progress=on_progress,
+            on_log=on_log,
+            should_cancel=should_cancel,
+            label="quality",
+            subtitle_lang=subtitle_lang,
+        )
+    except CancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise youtube.YouTubeError(youtube.friendly_error(str(exc))) from exc
 
 
 def _probe_container(path: Path) -> str:
@@ -874,8 +961,15 @@ def _download_direct(
     impersonate: Optional[str] = None,
     use_ffmpeg: bool = False,
     referer: Optional[str] = None,
+    extra_opts: Optional[Dict[str, Any]] = None,
+    subtitle_lang: Optional[str] = None,
 ) -> Path:
-    """Download straight from *url* with yt-dlp."""
+    """Download straight from *url* with yt-dlp.
+
+    "extra_opts" carries the options of a site (the YouTube player clients,
+    the SponsorBlock cut), and the post processors it names are appended to
+    the ones of this function so that they run on the finished file.
+    """
     finished: List[Path] = []
 
     def progress_hook(data: Dict[str, Any]) -> None:
@@ -955,6 +1049,16 @@ def _download_direct(
         # codecs, instead of failing the whole download.
         opts["merge_output_format"] = "mp4/mkv"
 
+    # The site specific options are merged in last, and their post processors
+    # are appended so that they run on the merged file.
+    extra = dict(extra_opts or {})
+    extra_postprocessors = extra.pop("postprocessors", None)
+    opts.update(extra)
+    if extra_postprocessors:
+        opts["postprocessors"] = list(opts.get("postprocessors") or []) + list(
+            extra_postprocessors
+        )
+
     opts["postprocessor_args"] = {"ffmpeg": ["-threads", str(config.FFMPEG_THREADS)]}
 
     if referer:
@@ -971,11 +1075,12 @@ def _download_direct(
         opts["continuedl"] = True
 
     if subtitles:
+        lang = (subtitle_lang or config.SUBTITLE_LANG or "en").strip() or "en"
         opts.update(
             {
                 "writesubtitles": True,
                 "writeautomaticsub": True,
-                "subtitleslangs": ["en.*", "en"],
+                "subtitleslangs": [f"{lang}.*", lang],
                 "embedsubtitles": True,
             }
         )

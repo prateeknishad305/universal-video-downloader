@@ -152,7 +152,8 @@ def test_quality_button_starts_a_download_and_uploads_the_file(bot, monkeypatch,
     telegram, manager = bot
 
     def fake_download(url, *, outtmpl, selector, mode="video", subtitles=False,
-                      on_progress=None, on_log=None, should_cancel=None):
+                      on_progress=None, on_log=None, should_cancel=None,
+                      subtitle_lang=None, sponsorblock=False):
         target = Path(outtmpl.replace(".%(ext)s", ".mp4"))
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(b"video-bytes")
@@ -230,7 +231,8 @@ def test_progress_message_carries_the_job_id_and_a_cancel_button(bot, monkeypatc
     telegram, manager = bot
 
     def fake_download(url, *, outtmpl, selector, mode="video", subtitles=False,
-                      on_progress=None, on_log=None, should_cancel=None):
+                      on_progress=None, on_log=None, should_cancel=None,
+                      subtitle_lang=None, sponsorblock=False):
         target = Path(outtmpl.replace(".%(ext)s", ".mp4"))
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(b"video-bytes")
@@ -264,7 +266,8 @@ def test_a_matroska_file_is_sent_as_a_document(bot, monkeypatch):
     telegram, manager = bot
 
     def fake_download(url, *, outtmpl, selector, mode="video", subtitles=False,
-                      on_progress=None, on_log=None, should_cancel=None):
+                      on_progress=None, on_log=None, should_cancel=None,
+                      subtitle_lang=None, sponsorblock=False):
         target = Path(outtmpl.replace(".%(ext)s", ".mkv"))
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(b"video-bytes")
@@ -291,7 +294,8 @@ def test_a_file_above_the_upload_limit_is_reported_with_a_link(bot, monkeypatch,
     telegram.web_url = "https://downloader.example"
 
     def fake_download(url, *, outtmpl, selector, mode="video", subtitles=False,
-                      on_progress=None, on_log=None, should_cancel=None):
+                      on_progress=None, on_log=None, should_cancel=None,
+                      subtitle_lang=None, sponsorblock=False):
         target = Path(outtmpl.replace(".%(ext)s", ".mp4"))
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(b"v" * (2 * 1024 * 1024))
@@ -326,7 +330,8 @@ def test_a_big_file_is_split_into_parts_and_a_merge_hint_is_given(bot, monkeypat
     payload = b"a" * (2 * 1024 * 1024 + 512)
 
     def fake_download(url, *, outtmpl, selector, mode="video", subtitles=False,
-                      on_progress=None, on_log=None, should_cancel=None):
+                      on_progress=None, on_log=None, should_cancel=None,
+                      subtitle_lang=None, sponsorblock=False):
         target = Path(outtmpl.replace(".%(ext)s", ".mp4"))
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(payload)
@@ -366,7 +371,8 @@ def test_the_parts_are_removed_after_the_upload(bot, monkeypatch, tmp_path):
     telegram, manager = bot
 
     def fake_download(url, *, outtmpl, selector, mode="video", subtitles=False,
-                      on_progress=None, on_log=None, should_cancel=None):
+                      on_progress=None, on_log=None, should_cancel=None,
+                      subtitle_lang=None, sponsorblock=False):
         target = Path(outtmpl.replace(".%(ext)s", ".mp4"))
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(b"b" * (2 * 1024 * 1024 + 512))

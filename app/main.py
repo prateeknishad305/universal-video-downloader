@@ -249,6 +249,8 @@ async def create_job(req: JobRequest) -> Dict[str, Any]:
         quality_id=req.quality_id,
         mode=req.mode,
         subtitles=bool(req.subtitles),
+        subtitle_lang=req.subtitle_lang,
+        sponsorblock=bool(req.sponsorblock),
     )
     return job.to_dict()
 

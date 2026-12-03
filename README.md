@@ -18,6 +18,7 @@ batch queues, cancellation, and a clean API you can script against.
 |---|---|
 | **1,700+ sites** | Every plugin shipped with yt-dlp, listed live in the UI |
 | **Native site support** | `toonworld4all.me`, `multimovies.wtf` and `rareanimes.foo` (Rare Toons India) are understood natively: season pages, playlists, quality tiers, per-host/per-server failover |
+| **Native YouTube support** | Every YouTube link shape is recognised (watch, short, Shorts, live, embed, playlist, channel, @handle), the quality menu names the codec families, and a download falls back from H.264 to VP9 to AV1 |
 | **Cloudflare-ready** | Browser impersonation (`curl_cffi`) clears bot challenges without a headless browser |
 | **Quality picker** | Best / 4K / 1080p / 720p / … / audio-only, with size estimates, shown as clickable chips |
 | **Browse from the UI** | "Download from RareToon" opens the rareanimes.foo catalogue, pick a series and an episode |
@@ -147,6 +148,9 @@ Everything is controlled by environment variables (see `.env.example`):
 | `UVD_PROXY_FETCH_TOKEN` | *(empty)* | Bearer token for a protected exit list |
 | `UVD_PROXY_TRIES` | `8` | How many exits are tried before the page is given up on |
 | `EMBED_SUBTITLES` | `0` | Embed subtitles by default |
+| `UVD_SUBTITLE_LANG` | `en` | Language of the embedded subtitles |
+| `UVD_YOUTUBE_CLIENTS` | *(empty)* | Player clients the YouTube extractor may use, e.g. `tv,web_safari`; empty leaves the choice to yt-dlp |
+| `UVD_YOUTUBE_SPONSORBLOCK` | `sponsor` | SponsorBlock categories that are cut out when a download asks for it; `off` turns the feature off |
 | `MONGO_URI` | *(empty)* | MongoDB connection string for the job history |
 | `MONGO_DB` | `universal_downloader` | Database name |
 | `MONGO_COLLECTION` | `jobs` | Collection name |
@@ -632,6 +636,97 @@ not complete on its own | ...
 
 No file is written in that case. `/api/health` reports the Chromium build the
 browser route would use (`browser`, `browser_path`).
+
+---
+
+## Native support: YouTube
+
+YouTube is the site that needs more than "hand the URL to yt-dlp", so it gets
+its own source module (`app/sources/youtube.py`).
+
+### Every link shape is recognised
+
+| Link | What you get |
+|---|---|
+| `https://www.youtube.com/watch?v=ID` | The video with every quality YouTube offers |
+| `https://youtu.be/ID` | The same video - the short link is expanded |
+| `https://www.youtube.com/shorts/ID` | A Short |
+| `https://www.youtube.com/live/ID` | A live stream (still running) or the recording of one |
+| `https://www.youtube.com/embed/ID` | A video that is embedded somewhere else |
+| `https://www.youtube.com/playlist?list=PL...` | The playlist, expanded into its videos with their durations and thumbnails |
+| `https://www.youtube.com/@handle` and `/channel/UC...` | The uploads of the channel, as a list |
+
+### The quality menu names the codec families
+
+YouTube delivers every height in several codec families, and the generic menu
+collapses them into one entry per height. The native menu keeps them apart:
+
+```
+2160p60 HDR   VP9 / AV1 · 60 fps
+1440p60 HDR   VP9 · 60 fps
+1080p60       H.264 / VP9 · 60 fps
+720p          H.264
+🎧 Audio only - MP3 (192 kbps)
+🎧 Audio only - original format (m4a/opus)
+```
+
+The download asks for **H.264 first**, because it plays everywhere, and falls
+back to VP9 and then AV1 when that family is missing or breaks. The plain
+quality selectors close the list, so a video that only offers a progressive
+file is downloaded as well. The audio tracks of a YouTube video are kept in
+their original codec (m4a or opus) when the "original format" option is
+chosen.
+
+### The bot check is explained
+
+YouTube asks a server on a datacenter address to prove that it is not a bot,
+and that check fails for most self-hosted installations. The failure now says
+what to do about it instead of passing a raw extractor error to the user:
+
+```
+YouTube asked this server to prove that it is not a bot. That check usually
+fails on a datacenter address. Export the cookies of a signed-in browser into
+a cookies.txt, point COOKIES_FILE at it (or set COOKIES_FROM_BROWSER=chrome)
+and try again. (link: Big Buck Bunny 60fps 4K - Official Blender Foundation
+Short Film)
+```
+
+The name of the video in the brackets comes from the oEmbed endpoint of
+YouTube, which answers without a session. It is used to confirm that the link
+is good even when the extraction itself is blocked.
+
+### SponsorBlock
+
+The segments that SponsorBlock knows about can be cut out of the download.
+They are cut on the finished file, after the video and the audio track have
+been merged, so the result stays in sync.
+
+* In the web UI the tick box **Cut sponsor segments** appears for YouTube
+  videos.
+* Over the API: `{"url": "...", "sponsorblock": true}`.
+* From the terminal: `python -m app.cli "URL" --sponsorblock`.
+
+The categories that are cut are set with `UVD_YOUTUBE_SPONSORBLOCK`
+(`sponsor` by default, `off` turns the feature off).
+
+### The player clients
+
+`UVD_YOUTUBE_CLIENTS` names the player clients the extractor may use, in
+the order yt-dlp should try them:
+
+```bash
+UVD_YOUTUBE_CLIENTS=tv,web_safari ./run.sh
+```
+
+`tv` and `ios` reach the 1080p tiers that the web player keeps for
+signed-in viewers, and `web_safari` still delivers the H.264 files. The
+setting is empty by default, which leaves the choice to yt-dlp itself.
+
+### Subtitles
+
+The subtitles are embedded in the language of `UVD_SUBTITLE_LANG`
+(`en` by default), and the automatically generated ones are used as well.
+A single download can ask for another language with `{"subtitle_lang": "de"}`.
 
 ---
 

@@ -46,6 +46,21 @@ PROXY_TRIES = int(os.environ.get("UVD_PROXY_TRIES") or "8")
 # Whether to embed subtitles when the source provides them.
 EMBED_SUBTITLES = (os.environ.get("EMBED_SUBTITLES") or "0").strip() in {"1", "true", "yes"}
 
+# The language of the subtitles that are embedded.  "en" matches the English
+# subtitles and the automatically generated ones.
+SUBTITLE_LANG = (os.environ.get("UVD_SUBTITLE_LANG") or "en").strip() or "en"
+
+# The player clients the YouTube extractor may use, in the order yt-dlp
+# should try them.  Empty leaves the choice to yt-dlp itself.  "tv" and
+# "ios" reach the 1080p tiers the web player keeps for signed-in viewers,
+# "web_safari" still delivers the H.264 files.
+YOUTUBE_CLIENTS = (os.environ.get("UVD_YOUTUBE_CLIENTS") or "").strip()
+
+# The SponsorBlock categories that are cut out of a YouTube download.  The
+# cut only runs when a request asks for it; an empty value (or "off") turns
+# the feature off for good.
+YOUTUBE_SPONSORBLOCK = (os.environ.get("UVD_YOUTUBE_SPONSORBLOCK") or "sponsor").strip()
+
 # --- optional MongoDB job history ---------------------------------------- #
 MONGO_URI = (os.environ.get("MONGO_URI") or "").strip() or None
 MONGO_DB = (os.environ.get("MONGO_DB") or "universal_downloader").strip()

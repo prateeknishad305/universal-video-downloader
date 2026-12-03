@@ -1,5 +1,88 @@
 # Progress
 
+## 2026-12-02 - Native YouTube support
+
+### Modules
+
+| Module | What it does | State |
+|---|---|---|
+| `app/sources/youtube.py` | New. Recognises every YouTube link shape (watch, short, Shorts, live, embed, playlist, channel, @handle, music, no-cookie), builds a quality menu that names the codec families, expands a playlist or a channel into its videos, reads the title and the channel from the oEmbed endpoint and turns the raw extractor errors into instructions the user can act on | done |
+| `app/ytdlp_client.py` | The analysis and the download of a YouTube link run through the new source. The source list honours a selector, an impersonation and extra options per candidate, and `youtube:<quality>` falls back from H.264 to VP9 to AV1 | done |
+| `app/config.py` | `UVD_YOUTUBE_CLIENTS`, `UVD_YOUTUBE_SPONSORBLOCK` and `UVD_SUBTITLE_LANG` | done |
+| `app/models.py`, `app/main.py`, `app/jobs.py` | `subtitle_lang` and `sponsorblock` travel with a job | done |
+| `app/cli.py` | `--subtitle-lang` and `--sponsorblock` | done |
+| `static/index.html`, `static/app.js` | A YouTube chip in the source bar, the views, the date and the chapter count on the result card, and a tick box that cuts the SponsorBlock segments | done |
+
+### Endpoints
+
+| Endpoint | Change |
+|---|---|
+| `POST /api/analyze` | A YouTube link is answered by the native source: a video with its codec families, a playlist or a channel as a list of videos |
+| `POST /api/jobs` | `subtitle_lang` and `sponsorblock` are optional and default to the configured values |
+
+### Fixes on this date
+
+- The **"Audio only - original format"** option never kept the original
+  codec. The job manager read the kind of the quality first and the id
+  second, and the kind of that option is `audio`, so every download was
+  converted to MP3. The id is read first now, and the track keeps its m4a or
+  opus.
+- The subtitles were always fetched in English. The language of
+  `UVD_SUBTITLE_LANG` is used now, and a single download can ask for
+  another one.
+
+### What the native source adds
+
+| | |
+|---|---|
+| Recognition | Every link shape is recognised before anything else happens, so a Shorts link or a channel link never reaches the generic engine |
+| The menu | `1080p60` instead of `1080p`, with the codec families (`H.264 / VP9`), the frame rate and the HDR written into the hint |
+| The download | H.264 is asked for first because it plays everywhere, then VP9, then AV1, then the plain quality selectors |
+| The errors | "Sign in to confirm you're not a bot", a private video, a members-only video, an unavailable video and a missing quality each get their own explanation |
+| The metadata | The views, the upload date, the chapter count and the availability are read and shown on the result card |
+
+### Tests
+
+- `tests/test_youtube.py` (new) - the recognition of every link shape, the
+  quality menu, the format selectors, the playlist expansion, the oEmbed
+  fallback, the errors and the wiring into the engine.
+- `pytest tests -q` - 261 passed, 2 skipped.
+
+### Live state from this machine
+
+- The service answered `POST /api/analyze` with a YouTube link and reported
+  the failure in the way a user can act on:
+  *"YouTube asked this server to prove that it is not a bot. That check usually
+  fails on a datacenter address. Export the cookies of a signed-in browser
+  into a cookies.txt, point COOKIES_FILE at it (or set
+  COOKIES_FROM_BROWSER=chrome) and try again. (link: Big Buck Bunny 60fps 4K
+  - Official Blender Foundation Short Film)"*.
+- The name in the brackets came from the oEmbed endpoint of YouTube, which
+  answered without a session from this address.
+- The extraction itself was **not** verified from this machine: the address
+  of this sandbox is a datacenter address, and YouTube blocks the media
+  extraction for every player client (`tv`, `ios`, `mweb`,
+  `web_safari`, `tv_simply`, `web_embedded`) without the cookies of a
+  signed-in browser. A residential address with cookies reaches the formats.
+- The web UI was checked with a browser: the YouTube chip is in the source
+  bar, the toast appears when it is pressed, and the result card shows the
+  views, the date and the chapter count without a console error.
+- A **channel** was expanded live: the @BlenderOfficial channel answered
+  with 1218 videos, each with its duration and its thumbnail. The channel
+  link on its own answers with the tabs of the channel (Videos, Live, Shorts),
+  so the uploads tab is asked for.
+- A **playlist** was expanded live: the PLbpi6ZahtOH6Blw3RGYpWkSByi_T7Rygb
+  playlist answered with "Top Trending Videos of the Week" and 19 videos, each
+  with its duration, its thumbnail and its channel.
+
+### Notes
+
+- The 1080p tiers and the 2160p tiers of YouTube are only offered to a
+  signed-in viewer. `UVD_YOUTUBE_CLIENTS` picks the clients that reach
+  them, and the cookies answer the rest.
+- The SponsorBlock cut runs on the finished file, after the merge, so the
+  picture and the sound stay in sync.
+
 ## 2026-11-30 - Telegram MP4 delivery, MTProto uploads and the Rare Toons button flow
 
 ### Modules

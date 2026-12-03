@@ -31,7 +31,8 @@ def test_delete_of_a_running_job_stops_the_worker(manager, tmp_path, monkeypatch
     partials = []
 
     def fake_download(url, *, outtmpl, selector, mode="video", subtitles=False,
-                      on_progress=None, on_log=None, should_cancel=None):
+                      on_progress=None, on_log=None, should_cancel=None,
+                      subtitle_lang=None, sponsorblock=False):
         partial = Path(outtmpl.replace(".%(ext)s", ".mp4.part"))
         partials.append(partial)
         started.set()
@@ -65,7 +66,8 @@ def test_cancel_after_the_file_was_written_removes_it(manager, tmp_path, monkeyp
     finished = tmp_path / "movie.mp4"
 
     def fake_download(url, *, outtmpl, selector, mode="video", subtitles=False,
-                      on_progress=None, on_log=None, should_cancel=None):
+                      on_progress=None, on_log=None, should_cancel=None,
+                      subtitle_lang=None, sponsorblock=False):
         finished.write_bytes(b"video")
         if on_log:
             on_log("info", "done")

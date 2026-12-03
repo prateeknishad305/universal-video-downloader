@@ -25,6 +25,8 @@ class JobRequest(BaseModel):
     quality_id: str = "best"
     mode: str = Field(default="video", pattern="^(video|audio)$")
     subtitles: bool = False
+    subtitle_lang: Optional[str] = Field(default=None, max_length=32)
+    sponsorblock: bool = False
 
 
 class BatchJobRequest(BaseModel):

@@ -28,6 +28,19 @@ function formatDuration(seconds) {
   return h ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
 }
 
+function formatCount(value) {
+  const n = Number(value) || 0;
+  if (n >= 1e9) return `${(n / 1e9).toFixed(n >= 1e10 ? 0 : 1)}B`;
+  if (n >= 1e6) return `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(n >= 1e4 ? 0 : 1)}K`;
+  return String(n);
+}
+
+function formatUploadDate(value) {
+  const match = /^(\d{4})(\d{2})(\d{2})$/.exec(String(value || ''));
+  return match ? `${match[1]}-${match[2]}-${match[3]}` : String(value || '');
+}
+
 function formatEta(eta) {
   if (eta === null || eta === undefined) return '—';
   if (eta < 60) return `${Math.round(eta)}s`;
@@ -203,6 +216,14 @@ function renderAnalysis(analysis) {
   if (analysis.uploader) badges.push(`<span class="badge">${escapeHtml(analysis.uploader)}</span>`);
   if (analysis.duration) badges.push(`<span class="badge">${formatDuration(analysis.duration)}</span>`);
   if (analysis.is_live) badges.push('<span class="badge live">🔴 LIVE</span>');
+  const yt = analysis.youtube || null;
+  if (yt) {
+    if (yt.view_count) badges.push(`<span class="badge">👁 ${formatCount(yt.view_count)}</span>`);
+    if (yt.upload_date) badges.push(`<span class="badge">📅 ${formatUploadDate(yt.upload_date)}</span>`);
+    if (yt.chapters && yt.chapters.length) {
+      badges.push(`<span class="badge">📑 ${yt.chapters.length} chapters</span>`);
+    }
+  }
   badges.push(`<span class="badge">📦 ${analysis.formats.length} formats</span>`);
 
   const thumb = analysis.thumbnail
@@ -228,6 +249,7 @@ function renderAnalysis(analysis) {
           <span class="size-note" id="qualityNote">${escapeHtml(qualities[0]?.hint || '')}</span>
         </div>
         <label class="check"><input type="checkbox" id="subsToggle" /> Embed subtitles</label>
+        ${yt ? '<label class="check"><input type="checkbox" id="sponsorToggle" /> Cut sponsor segments</label>' : ''}
         <button class="primary-btn" id="downloadBtn" type="button">⬇️ Download</button>
       </div>
     </div>`;
@@ -258,6 +280,7 @@ function renderAnalysis(analysis) {
       quality_id: qualityId,
       mode,
       subtitles: $('#subsToggle').checked,
+      sponsorblock: yt ? $('#sponsorToggle').checked : false,
     });
   });
 }
@@ -753,6 +776,7 @@ function renderSites(filter = '') {
 /* -------------------------------------------------------- raretoon browse -- */
 
 const SOURCE_LABEL = {
+  youtube: 'YouTube',
   raretoon: 'RareToon',
   toonworld: 'ToonWorld',
   multimovies: 'MultiMovies',
@@ -796,6 +820,13 @@ async function searchCatalogue(term) {
 }
 
 function openCatalogue(source) {
+  if (source === 'youtube') {
+    toast('Paste a YouTube video, Shorts, playlist or channel link.', 'info');
+    const input = $('#urlInput');
+    input.focus();
+    input.select();
+    return;
+  }
   if (source !== 'raretoon') {
     toast(`${SOURCE_LABEL[source] || source} needs a direct link - paste it in the box above.`, 'info');
     $('#urlInput').focus();

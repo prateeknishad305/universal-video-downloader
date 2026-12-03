@@ -60,6 +60,8 @@ class Job:
     quality_id: str = "best"
     quality_label: str = ""
     mode: str = "video"
+    subtitle_lang: Optional[str] = None
+    sponsorblock: bool = False
     status: str = "queued"
     stage: str = "Queued"
     progress: float = 0.0
@@ -183,6 +185,8 @@ class JobManager:
         quality_id: str = "best",
         mode: str = "video",
         subtitles: bool = False,
+        subtitle_lang: Optional[str] = None,
+        sponsorblock: bool = False,
     ) -> Job:
         """Create and start a job from an existing analysis."""
         qualities = analysis.get("qualities") or []
@@ -199,10 +203,11 @@ class JobManager:
             }
 
         effective_mode = mode
-        if quality.get("kind") == "audio":
-            effective_mode = "audio"
-        elif quality.get("id") == "audio_original":
+        if quality.get("id") == "audio_original":
+            # The original codec is kept, so the track is not converted.
             effective_mode = "audio_original"
+        elif quality.get("kind") == "audio":
+            effective_mode = "audio"
 
         job = self.create(
             url,
@@ -213,6 +218,8 @@ class JobManager:
             thumbnail=analysis.get("thumbnail"),
             duration=analysis.get("duration"),
             uploader=analysis.get("uploader"),
+            subtitle_lang=subtitle_lang,
+            sponsorblock=sponsorblock,
         )
         self.start(job, quality.get("selector", "best"), subtitles=subtitles)
         return job
@@ -256,6 +263,8 @@ class JobManager:
         thumbnail: Optional[str] = None,
         duration: Optional[float] = None,
         uploader: Optional[str] = None,
+        subtitle_lang: Optional[str] = None,
+        sponsorblock: bool = False,
     ) -> Job:
         job = Job(
             id=uuid.uuid4().hex[:12],
@@ -267,6 +276,8 @@ class JobManager:
             thumbnail=thumbnail,
             duration=duration,
             uploader=uploader,
+            subtitle_lang=subtitle_lang,
+            sponsorblock=sponsorblock,
         )
         with self._lock:
             self._jobs[job.id] = job
@@ -357,6 +368,8 @@ class JobManager:
                     on_progress=on_progress,
                     on_log=on_log,
                     should_cancel=should_cancel,
+                    subtitle_lang=job.subtitle_lang,
+                    sponsorblock=job.sponsorblock,
                 )
                 finished_path = path
 

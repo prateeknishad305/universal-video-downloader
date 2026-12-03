@@ -60,7 +60,14 @@ def pick_quality(info, wanted: str) -> dict:
     return next((q for q in qualities if q["id"] == "best"), qualities[0])
 
 
-def download_one(url: str, quality_id: str, audio_only: bool, subtitles: bool) -> int:
+def download_one(
+    url: str,
+    quality_id: str,
+    audio_only: bool,
+    subtitles: bool,
+    subtitle_lang: Optional[str] = None,
+    sponsorblock: bool = False,
+) -> int:
     info = analyze(url)
     if info.get("kind") == "playlist":
         print(f"  '{info['title']}' is a playlist with {info['playlist_count']} items.")
@@ -68,7 +75,12 @@ def download_one(url: str, quality_id: str, audio_only: bool, subtitles: bool) -
         return 1
 
     quality = pick_quality(info, "audio_mp3" if audio_only else quality_id)
-    mode = "audio" if quality.get("kind") == "audio" else "video"
+    if quality.get("id") == "audio_original":
+        mode = "audio_original"
+    elif quality.get("kind") == "audio":
+        mode = "audio"
+    else:
+        mode = "video"
     stem = safe_filename(info.get("title") or "download")
     outtmpl = str(config.DOWNLOAD_DIR / f"{stem}.%(ext)s")
 
@@ -105,6 +117,8 @@ def download_one(url: str, quality_id: str, audio_only: bool, subtitles: bool) -
         subtitles=subtitles,
         on_progress=on_progress,
         on_log=on_log,
+        subtitle_lang=subtitle_lang,
+        sponsorblock=sponsorblock,
     )
     print(f"\r  done -> {path}                    ")
     return 0
@@ -122,6 +136,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     parser.add_argument("--audio", action="store_true", help="download audio only as MP3")
     parser.add_argument("--subs", action="store_true", help="embed subtitles when available")
+    parser.add_argument(
+        "--subtitle-lang", default=None,
+        help="language of the embedded subtitles (default: %s)" % config.SUBTITLE_LANG,
+    )
+    parser.add_argument(
+        "--sponsorblock", action="store_true",
+        help="cut the SponsorBlock segments out of a YouTube video",
+    )
     parser.add_argument("--list-formats", action="store_true", help="show the available formats and exit")
     parser.add_argument("--out", help="output directory (default: ./data/downloads)")
     args = parser.parse_args(argv)
@@ -148,7 +170,14 @@ def main(argv: Optional[List[str]] = None) -> int:
             if args.list_formats:
                 failures += list_formats(url)
             else:
-                failures += download_one(url, args.quality, args.audio, args.subs)
+                failures += download_one(
+                    url,
+                    args.quality,
+                    args.audio,
+                    args.subs,
+                    subtitle_lang=args.subtitle_lang,
+                    sponsorblock=args.sponsorblock,
+                )
         except UnsupportedSiteError as exc:
             print(f"  error: {exc}")
             failures += 1
