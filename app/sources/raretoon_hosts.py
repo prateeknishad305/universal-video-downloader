@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 from urllib.parse import parse_qs, urlparse
 
-from . import http
+from . import http, proxies
 
 HUBCLOUD_DOMAINS = (
     "hubcloud.mov",
@@ -295,54 +295,69 @@ def resolve_pixeldrain(url: str, *, timeout: int = 45) -> HostResult:
     )
 
 
-def resolve_argon(url: str, *, timeout: int = 45) -> HostResult:
-    """Turn an Argon link into the list of qualities of one episode."""
-    file_id = _file_id_for("argon", url)
-    if not file_id:
-        return HostResult(state="missing", detail="the link carries no Argon id")
+_ARGON_ORIGIN = "https://argon.razorshell.space"
 
-    page_url = f"https://argon.razorshell.space/downlead/{file_id}"
+
+def _argon_attempt(page_url: str, *, timeout: int, proxy: Optional[str]) -> tuple:
+    """One pass over the Argon page and its links API.
+
+    Returns ``(result, blocked)``.  *blocked* is true when the answer looks
+    like a block (403, 429, 503, a Cloudflare page), which is the case where
+    another exit can help.  The page and the API call share one session and
+    one exit: the token of the page is tied to its session cookie, and the
+    links it hands out may be tied to the address that asked for them.
+    """
     session = http.Session()
     try:
-        status, body, _ = session.get(page_url, timeout=timeout)
+        status, body, _ = session.get(page_url, timeout=timeout, proxy=proxy)
     except Exception as exc:  # noqa: BLE001
-        return HostResult(state="unknown", detail=f"could not reach Argon: {exc}")
+        return HostResult(state="unknown", detail=f"could not reach Argon: {exc}"), False
+    if proxies.blocked(status, body):
+        return HostResult(state="unknown", detail=f"Argon returned HTTP {status}"), True
     if status >= 400:
-        return HostResult(state="unknown", detail=f"Argon returned HTTP {status}")
+        return HostResult(state="unknown", detail=f"Argon returned HTTP {status}"), False
 
     match = _ARGON_DATA_RE.search(body)
     if not match:
-        return HostResult(state="unknown", detail="the Argon page did not contain its configuration")
+        return HostResult(state="unknown", detail="the Argon page did not contain its configuration"), False
     try:
         config = json.loads(match.group(1))
     except json.JSONDecodeError:
-        return HostResult(state="unknown", detail="the Argon page contained an unreadable configuration")
+        return HostResult(state="unknown", detail="the Argon page contained an unreadable configuration"), False
 
     data = config.get("data") or {}
     route = (data.get("routes") or {}).get("links") or ""
     token = data.get("token") or ""
     if not route or not token:
-        return HostResult(state="unknown", detail="the Argon page did not expose a links route")
+        return HostResult(state="unknown", detail="the Argon page did not expose a links route"), False
 
     try:
         status, body, _ = session.post(
-            f"https://argon.razorshell.space{route}",
+            f"{_ARGON_ORIGIN}{route}",
             json={"captcha": None, "_token": token},
-            headers={"Accept": "application/json"},
+            headers={
+                "Accept": "application/json, text/plain, */*",
+                "Origin": _ARGON_ORIGIN,
+                "X-Requested-With": "XMLHttpRequest",
+                "X-CSRF-TOKEN": token,
+            },
             referer=page_url,
             timeout=timeout,
+            proxy=proxy,
         )
     except Exception as exc:  # noqa: BLE001
-        return HostResult(state="unknown", detail=f"could not reach the Argon API: {exc}")
+        return HostResult(state="unknown", detail=f"could not reach the Argon API: {exc}"), False
+    if proxies.blocked(status, body):
+        return HostResult(state="unknown", detail=f"the Argon API returned HTTP {status}"), True
     if status >= 400:
-        return HostResult(state="unknown", detail=f"the Argon API returned HTTP {status}")
+        return HostResult(state="unknown", detail=f"the Argon API returned HTTP {status}"), False
 
     try:
         payload = json.loads(body)
     except json.JSONDecodeError:
-        return HostResult(state="unknown", detail="the Argon API returned an unreadable answer")
+        return HostResult(state="unknown", detail="the Argon API returned an unreadable answer"), False
     if not isinstance(payload, dict) or not payload.get("success"):
-        return HostResult(state="unknown", detail="the Argon API did not return any links")
+        return HostResult(state="unknown", detail="the Argon API did not return any links"), False
 
     qualities: List[Dict[str, Any]] = []
     for entry in payload.get("qualities") or []:
@@ -357,17 +372,54 @@ def resolve_argon(url: str, *, timeout: int = 45) -> HostResult:
             }
         )
     if not qualities:
-        return HostResult(state="unknown", detail="the Argon API returned an empty quality list")
+        return HostResult(state="unknown", detail="the Argon API returned an empty quality list"), False
 
     first = qualities[0]
-    return HostResult(
-        url=first["link"],
-        state="ready",
-        detail="resolved through the Argon API",
-        file_name=first.get("label") or None,
-        size=first.get("size"),
-        extra={"qualities": qualities},
+    return (
+        HostResult(
+            url=first["link"],
+            state="ready",
+            detail="resolved through the Argon API" + (" (through an exit)" if proxy else ""),
+            file_name=first.get("label") or None,
+            size=first.get("size"),
+            extra={"qualities": qualities, "proxy": proxy, "page_url": page_url},
+        ),
+        False,
     )
+
+
+def resolve_argon(url: str, *, timeout: int = 45) -> HostResult:
+    """Turn an Argon link into the list of qualities of one episode.
+
+    Argon answers a datacenter address (a Render instance, for one) with
+    ``403``.  The first pass goes out directly; when it is blocked the whole
+    flow is repeated through a live exit, and the exit that worked is returned
+    in ``extra["proxy"]`` so the download can use the same one.
+    """
+    file_id = _file_id_for("argon", url)
+    if not file_id:
+        return HostResult(state="missing", detail="the link carries no Argon id")
+
+    page_url = f"{_ARGON_ORIGIN}/downlead/{file_id}"
+    result, was_blocked = _argon_attempt(page_url, timeout=timeout, proxy=None)
+    if result.state == "ready" or not was_blocked:
+        return result
+
+    tried: List[str] = []
+    for exit_proxy in proxies.candidate_exits(page_url, timeout=min(timeout, 15)):
+        tried.append(exit_proxy)
+        retry, still_blocked = _argon_attempt(page_url, timeout=timeout, proxy=exit_proxy)
+        if retry.state == "ready":
+            return retry
+        result = retry
+        if not still_blocked:
+            break
+    if tried:
+        result = HostResult(
+            state="unknown",
+            detail=f"{result.detail} (also through {len(tried)} exit(s))",
+        )
+    return result
 
 
 def _parse_size(value: Any) -> Optional[int]:

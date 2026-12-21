@@ -138,6 +138,17 @@ MIN_FREE_DISK_MB = int(os.environ.get("UVD_MIN_FREE_DISK_MB", "0"))
 
 # How many threads ffmpeg may use.  A small container runs out of memory when
 # ffmpeg decodes with every core it can see.
+def _flag(name: str, default: str = "1") -> bool:
+    return (os.environ.get(name) or default).strip().lower() not in {"0", "false", "no"}
+
+
+# Deliver videos as MP4 and put a cover picture inside the file.
+OUTPUT_MP4 = _flag("UVD_OUTPUT_MP4")
+EMBED_COVER = _flag("UVD_EMBED_COVER")
+# A file whose codecs cannot be remuxed is re-encoded only up to this length;
+# a long one is kept as it is, because a re-encode would outlast a small host.
+MP4_REENCODE_MAX_MINUTES = int(os.environ.get("UVD_MP4_REENCODE_MAX_MINUTES") or "60")
+
 FFMPEG_THREADS = max(1, int(os.environ.get("UVD_FFMPEG_THREADS", "2")))
 
 # The host the service runs on, used for the public links in the answers.

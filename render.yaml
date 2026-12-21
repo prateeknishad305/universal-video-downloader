@@ -30,6 +30,14 @@ services:
         value: "200"
       - key: UVD_FFMPEG_THREADS
         value: "2"
+      # Finished videos are delivered as MP4 with a cover picture inside.  A
+      # file that needs a re-encode is only re-encoded up to this many minutes.
+      - key: UVD_OUTPUT_MP4
+        value: "1"
+      - key: UVD_EMBED_COVER
+        value: "1"
+      - key: UVD_MP4_REENCODE_MAX_MINUTES
+        value: "60"
       # The live exit list used for the hosts that block the page.  The first
       # list is validated and refreshed; the second is the fallback.
       - key: UVD_PROXY_FETCH_URL
