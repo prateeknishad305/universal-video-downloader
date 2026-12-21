@@ -197,3 +197,13 @@ def test_resolve_sources_falls_back_to_another_host(monkeypatch, series):
     states = {candidate["host"]: candidate["state"] for candidate in candidates}
     assert states.get("HubCloud") == "missing"
     assert any(candidate["url"] for candidate in candidates)
+
+
+def test_rotated_host_domains_are_still_recognised():
+    from app.sources import raretoon_hosts as h
+
+    assert h.classify("https://hubcloud.foo/drive/abc123")["id"] == "hubcloud"
+    assert h.classify("https://hubcloud.foo/drive/abc123")["file_id"] == "abc123"
+    assert h.classify("https://argon.newdomain.xyz/downlead/zz9")["id"] == "argon"
+    assert h.classify("https://pixeldrain.net/u/abc")["id"] == "pixeldrain"
+    assert h.classify("https://hubcloud.foo/other")["id"] == "external"

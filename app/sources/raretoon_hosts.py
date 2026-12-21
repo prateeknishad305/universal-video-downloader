@@ -31,6 +31,8 @@ HUBCLOUD_DOMAINS = (
     "hubcloud.ist",
     "hubcloud.pw",
     "hubcloud.club",
+    "hubcloud.link",
+    "hubcloud.click",
     "yournewdomain.com",
 )
 PIXELDRAIN_DOMAINS = ("pixeldrain.com", "pixeldrain.dev")
@@ -123,20 +125,39 @@ def _file_id_for(host_id: str, url: str) -> Optional[str]:
     return None
 
 
+def _brand_of(host: str) -> Optional[str]:
+    """The host a domain belongs to, even when it moved to a new domain.
+
+    The sites rotate their domains (hubcloud.mov, .ist, .foo ...), so a new
+    episode can carry a domain that is in no list.  The brand is the label
+    before the public suffix, and the link shape ("/drive/", "/u/",
+    "/downlead/") is checked by the resolver itself.
+    """
+    labels = [part for part in host.split(".") if part]
+    if len(labels) < 2:
+        return None
+    for index, label in enumerate(labels[:-1]):
+        if label in {"hubcloud", "pixeldrain", "gofile", "argon", "mega"}:
+            return label
+    return None
+
+
 def classify(url: str) -> Dict[str, Any]:
     """Describe the host a URL belongs to."""
     host = _host_of(url)
-    if host in HUBCLOUD_DOMAINS:
+    path = urlparse(url).path or ""
+    brand = _brand_of(host)
+    if host in HUBCLOUD_DOMAINS or (brand == "hubcloud" and "/drive/" in path):
         host_id = "hubcloud"
-    elif host in PIXELDRAIN_DOMAINS:
+    elif host in PIXELDRAIN_DOMAINS or (brand == "pixeldrain" and re.search(r"/(u|api/file)/", path)):
         host_id = "pixeldrain"
     elif host in MEGA_DOMAINS:
         host_id = "mega"
-    elif host in ARGON_DOMAINS:
+    elif host in ARGON_DOMAINS or (brand == "argon" and "/downlead/" in path):
         host_id = "argon"
     elif host in ZIPCLOUD_DOMAINS:
         host_id = "zipcloud"
-    elif host in GOFILE_DOMAINS:
+    elif host in GOFILE_DOMAINS or (brand == "gofile" and "/d/" in path):
         host_id = "gofile"
     else:
         extension = (urlparse(url).path.rsplit(".", 1)[-1] or "").lower()
@@ -299,6 +320,7 @@ _ARGON_ORIGIN = "https://argon.razorshell.space"
 
 
 def _argon_attempt(page_url: str, *, timeout: int, proxy: Optional[str]) -> tuple:
+    origin = "https://" + (urlparse(page_url).hostname or "argon.razorshell.space")
     """One pass over the Argon page and its links API.
 
     Returns ``(result, blocked)``.  *blocked* is true when the answer looks
@@ -333,11 +355,11 @@ def _argon_attempt(page_url: str, *, timeout: int, proxy: Optional[str]) -> tupl
 
     try:
         status, body, _ = session.post(
-            f"{_ARGON_ORIGIN}{route}",
+            f"{origin}{route}",
             json={"captcha": None, "_token": token},
             headers={
                 "Accept": "application/json, text/plain, */*",
-                "Origin": _ARGON_ORIGIN,
+                "Origin": origin,
                 "X-Requested-With": "XMLHttpRequest",
                 "X-CSRF-TOKEN": token,
             },
@@ -400,7 +422,10 @@ def resolve_argon(url: str, *, timeout: int = 45) -> HostResult:
     if not file_id:
         return HostResult(state="missing", detail="the link carries no Argon id")
 
-    page_url = f"{_ARGON_ORIGIN}/downlead/{file_id}"
+    # A link on a new Argon domain is read from that domain.
+    link_host = _host_of(url)
+    origin = f"https://{link_host}" if link_host and _brand_of(link_host) == "argon" else _ARGON_ORIGIN
+    page_url = f"{origin}/downlead/{file_id}"
     result, was_blocked = _argon_attempt(page_url, timeout=timeout, proxy=None)
     if result.state == "ready" or not was_blocked:
         return result
