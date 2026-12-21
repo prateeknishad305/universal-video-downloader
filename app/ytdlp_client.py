@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import config
-from .sources import multimovies, raretoon, toonworld, youtube
+from .sources import multimovies, proxies, raretoon, toonworld, youtube
 
 log = logging.getLogger(__name__)
 
@@ -587,6 +587,78 @@ def download_media(
     )
 
 
+def _looks_blocked(message: str) -> bool:
+    lowered = (message or "").lower()
+    return any(
+        marker in lowered
+        for marker in ("403", "forbidden", "429", "too many requests", "access denied")
+    )
+
+
+def _download_with_exit_retry(
+    source: Dict[str, Any],
+    destination: str,
+    *,
+    outtmpl: str,
+    mode: str,
+    subtitles: bool,
+    on_progress: Optional[Callable[[Dict[str, Any]], None]],
+    on_log: Optional[Callable[[str, str], None]],
+    should_cancel: Optional[Callable[[], bool]],
+    subtitle_lang: Optional[str],
+    host: str,
+) -> Path:
+    """Download one source; on a 403 retry once through a live exit.
+
+    A host that answers ``403 Forbidden`` to a datacenter address (a Render
+    instance, say) usually accepts the same request from a residential exit.
+    When the source already names an exit it is used from the start.
+    """
+
+    def attempt(proxy: Optional[str]) -> Path:
+        return _download_direct(
+            destination,
+            outtmpl=outtmpl,
+            selector=source.get("selector") or "bestvideo+bestaudio/best",
+            mode=mode,
+            subtitles=subtitles,
+            on_progress=on_progress,
+            on_log=on_log,
+            should_cancel=should_cancel,
+            impersonate=source.get("impersonate", "chrome"),
+            referer=source.get("referer"),
+            extra_opts=source.get("extra_opts"),
+            subtitle_lang=subtitle_lang,
+            proxy=proxy,
+        )
+
+    first_proxy = source.get("proxy")
+    try:
+        return attempt(first_proxy)
+    except CancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        if config.PROXY or not _looks_blocked(str(exc)):
+            raise
+        error = exc
+    tried = {first_proxy} if first_proxy else set()
+    for exit_proxy in proxies.candidate_exits(destination, limit=3):
+        if exit_proxy in tried:
+            continue
+        tried.add(exit_proxy)
+        if on_log:
+            on_log("info", f"{host} answered 403 - retrying through {proxies.mask(exit_proxy)}")
+        try:
+            return attempt(exit_proxy)
+        except CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            error = exc
+            if not _looks_blocked(str(exc)):
+                break
+    raise error
+
+
 def _download_source_list(
     candidates: List[Dict[str, Any]],
     *,
@@ -624,19 +696,17 @@ def _download_source_list(
             if source.get("kind") == "mega":
                 path = _download_mega(source, outtmpl=outtmpl, on_log=on_log)
             else:
-                path = _download_direct(
+                path = _download_with_exit_retry(
+                    source,
                     destination,
                     outtmpl=outtmpl,
-                    selector=source.get("selector") or "bestvideo+bestaudio/best",
                     mode=mode,
                     subtitles=subtitles,
                     on_progress=on_progress,
                     on_log=on_log,
                     should_cancel=should_cancel,
-                    impersonate=source.get("impersonate", "chrome"),
-                    referer=source.get("referer"),
-                    extra_opts=source.get("extra_opts"),
                     subtitle_lang=subtitle_lang,
+                    host=host,
                 )
             if source.get("expected_size") is not None:
                 problem = verify_media_file(path, source.get("expected_size"))
@@ -672,6 +742,7 @@ def _download_source_list(
                         referer=source.get("referer"),
                         extra_opts=source.get("extra_opts"),
                         subtitle_lang=subtitle_lang,
+                        proxy=source.get("proxy"),
                     )
                 except CancelledError:
                     raise
@@ -963,8 +1034,12 @@ def _download_direct(
     referer: Optional[str] = None,
     extra_opts: Optional[Dict[str, Any]] = None,
     subtitle_lang: Optional[str] = None,
+    proxy: Optional[str] = None,
 ) -> Path:
     """Download straight from *url* with yt-dlp.
+
+    "proxy" sends this one download through an exit (for a signed link that is
+    tied to the address that resolved it, or a host that blocks the server).
 
     "extra_opts" carries the options of a site (the YouTube player clients,
     the SponsorBlock cut), and the post processors it names are appended to
@@ -1022,6 +1097,8 @@ def _download_direct(
             raise CancelledError("Download cancelled by the user.")
 
     opts = base_opts(impersonate=impersonate)
+    if proxy:
+        opts["proxy"] = proxy
     opts.update(
         {
             "outtmpl": outtmpl,

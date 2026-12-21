@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -25,7 +26,9 @@ log = logging.getLogger(__name__)
 
 THUMB_MAX_WIDTH = 320
 THUMB_MAX_BYTES = 200 * 1024
-THUMB_QUALITY_LADDER = (4, 6, 8, 12)
+THUMB_QUALITY_LADDER = (2, 3, 4, 6, 8, 12)
+COVER_MAX_WIDTH = 1280
+COVER_SAMPLE_POINTS = (0.08, 0.15, 0.25, 0.35, 0.5, 0.65)
 
 _MP4_SUFFIXES = {".mp4", ".m4v", ".mov"}
 _MP4_VIDEO_CODECS = {"h264", "hevc"}
@@ -208,16 +211,125 @@ def _frame(source: Path, at_seconds: float, destination: Path) -> Optional[Path]
     return destination if _run(command, timeout=300) and destination.exists() else None
 
 
-def thumbnail_from_video(source: Path, destination: Optional[Path] = None) -> Optional[Path]:
-    """Grab a frame a few seconds in and shrink it to a Telegram thumbnail."""
-    target = destination or source.with_name(f"{source.stem}.thumb.jpg")
+def _sample_frame(source: Path, at_seconds: float, destination: Path, width: int) -> Optional[Path]:
+    ffmpeg = _binary("ffmpeg")
+    if not ffmpeg:
+        return None
+    command = [
+        ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+        "-ss", f"{max(0.0, at_seconds):.3f}", "-i", str(source),
+        "-frames:v", "1",
+        "-vf", f"scale='min({width},iw)':-2",
+        "-q:v", "2", str(destination),
+    ]
+    return destination if _run(command, timeout=300) and destination.exists() else None
+
+
+def best_frame(source: Path, destination: Optional[Path] = None, width: int = COVER_MAX_WIDTH) -> Optional[Path]:
+    """Pick the most detailed of a few frames spread over the video.
+
+    A single frame at a fixed time is often black (a fade in) or a title card.
+    Frames are taken at several points and the one that compresses worst (the
+    largest JPEG) is kept: black and flat frames compress to almost nothing,
+    a frame with a face or a scene does not.
+    """
+    target = destination or source.with_name(f"{source.stem}.cover.jpg")
     info = probe(source)
     duration = float(info.get("duration") or 0)
-    start = min(10.0, duration / 10) if duration else 5.0
-    frame = source.with_name(f"{source.stem}.frame.png")
+    points = [duration * f for f in COVER_SAMPLE_POINTS] if duration > 20 else [min(2.0, duration / 2) if duration else 1.0]
+    best: Optional[Path] = None
+    best_size = -1
+    candidates = []
     try:
-        if not _frame(source, start, frame):
+        for index, moment in enumerate(points):
+            candidate = source.with_name(f"{source.stem}.cand{index}.jpg")
+            candidates.append(candidate)
+            if _sample_frame(source, moment, candidate, width):
+                size = candidate.stat().st_size
+                if size > best_size:
+                    best, best_size = candidate, size
+        if best is None:
             return None
+        shutil.copyfile(best, target)
+        return target
+    finally:
+        for candidate in candidates:
+            try:
+                candidate.unlink()
+            except OSError:
+                pass
+
+
+def embed_cover(video: Path, cover: Path) -> bool:
+    """Attach *cover* to an MP4 as its cover picture, without re-encoding."""
+    ffmpeg = _binary("ffmpeg")
+    if not ffmpeg or not video.exists() or not cover.exists():
+        return False
+    if video.suffix.lower() not in _MP4_SUFFIXES:
+        return False
+    temp = video.with_name(f"{video.stem}.cover-tmp{video.suffix}")
+    command = [
+        ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+        "-i", str(video), "-i", str(cover),
+        "-map", "0", "-map", "1", "-c", "copy",
+        "-disposition:v:1", "attached_pic",
+        "-movflags", "+faststart", str(temp),
+    ]
+    if not _run(command, timeout=3600) or not temp.exists() or temp.stat().st_size == 0:
+        try:
+            temp.unlink()
+        except OSError:
+            pass
+        return False
+    os.replace(temp, video)
+    return True
+
+
+def finalise_video(path: Path, max_reencode_minutes: int = 0, embed: bool = True) -> Path:
+    """Make a downloaded video an MP4 with a good cover; never lose the file.
+
+    Returns the path of the file to hand out.  Every step is best effort: when
+    ffmpeg is missing or a step fails, the file as downloaded is returned.
+    """
+    if not available() or not path.exists():
+        return path
+    info = probe(path)
+    result = path
+    if not is_mp4(path, info):
+        remuxable = str(info.get("video_codec") or "") in _MP4_VIDEO_CODECS
+        minutes = float(info.get("duration") or 0) / 60
+        if not remuxable and max_reencode_minutes and minutes > max_reencode_minutes:
+            log.warning("%s is %.0f min and needs a re-encode; keeping the original", path.name, minutes)
+            return path
+        converted = to_mp4(path)
+        if converted is None:
+            return path
+        if converted != path:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+        result = converted
+    if embed:
+        cover = best_frame(result)
+        if cover is not None:
+            try:
+                embed_cover(result, cover)
+            finally:
+                try:
+                    cover.unlink()
+                except OSError:
+                    pass
+    return result
+
+
+def thumbnail_from_video(source: Path, destination: Optional[Path] = None) -> Optional[Path]:
+    """A Telegram thumbnail from the best frame of the video."""
+    target = destination or source.with_name(f"{source.stem}.thumb.jpg")
+    frame = best_frame(source, source.with_name(f"{source.stem}.frame.jpg"), width=640)
+    if frame is None:
+        return None
+    try:
         return _fit_thumbnail(frame, target)
     finally:
         try:

@@ -276,6 +276,29 @@ def working_proxy(target: str, timeout: int = 12) -> Optional[str]:
     return None
 
 
+def candidate_exits(target: str, timeout: int = 12, limit: int = 0) -> List[str]:
+    """Exits to try for *target*: the one known to work, then the others.
+
+    A host that blocks a datacenter address often accepts some exits and not
+    others, so a flow that has to succeed as a whole (a page, then an API call,
+    then a download) is tried on several of them.  The list is empty when the
+    exit lists are turned off.
+    """
+    if not config.PROXY_FETCH_URL:
+        return []
+    count = limit or config.PROXY_TRIES
+    ordered: List[str] = []
+    known = working_proxy(target, timeout=timeout)
+    if known:
+        ordered.append(known)
+    for proxy in fetch_pool():
+        if proxy not in ordered:
+            ordered.append(proxy)
+        if len(ordered) >= count:
+            break
+    return ordered[:count]
+
+
 def _host_of(url: str) -> str:
     match = re.match(r"^https?://([^/]+)", str(url or ""))
     return match.group(1) if match else str(url or "")
@@ -283,6 +306,11 @@ def _host_of(url: str) -> str:
 
 def _safe(proxy: str) -> str:
     return re.sub(r"//[^@/]+@", "//***@", str(proxy or ""))
+
+
+def mask(proxy: Optional[str]) -> str:
+    """The proxy with its credentials hidden, safe to log."""
+    return _safe(proxy or "")
 
 
 def blocked(status: int, body: str = "") -> bool:

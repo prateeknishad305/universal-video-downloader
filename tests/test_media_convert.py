@@ -101,3 +101,61 @@ def test_a_thumbnail_is_taken_from_the_video(tmp_path):
 def test_a_missing_file_has_no_thumbnail(tmp_path):
     assert media_convert.thumbnail_from_video(tmp_path / "nope.mkv") is None
     assert media_convert.to_mp4(tmp_path / "nope.mkv") is None
+
+
+# --- cover picture and MP4 finalising --------------------------------------- #
+def _make_video(path, seconds=30, black_first=2):
+    """A clip that starts black, then shows a busy test pattern."""
+    import subprocess
+    subprocess.run(
+        ["ffmpeg", "-y", "-loglevel", "error",
+         "-f", "lavfi", "-i", f"testsrc2=size=640x360:rate=10:duration={seconds}",
+         "-f", "lavfi", "-i", f"sine=duration={seconds}",
+         "-vf", f"fade=in:st={black_first}:d=0.5:color=black,format=yuv420p",
+         "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", str(path)],
+        check=True,
+    )
+
+
+def test_best_frame_skips_black_frames(tmp_path):
+    from app import media_convert as mc
+    clip = tmp_path / "clip.mp4"
+    _make_video(clip, seconds=30)
+    cover = mc.best_frame(clip)
+    assert cover is not None and cover.exists()
+    assert cover.stat().st_size > 5000  # a black frame is a few hundred bytes
+
+
+def test_embed_cover_adds_picture_stream(tmp_path):
+    from app import media_convert as mc
+    clip = tmp_path / "clip.mp4"
+    _make_video(clip, seconds=10)
+    cover = mc.best_frame(clip)
+    assert mc.embed_cover(clip, cover)
+    import subprocess
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "stream=codec_name:stream_disposition=attached_pic",
+         "-of", "csv=p=0", str(clip)], capture_output=True, text=True).stdout
+    assert "mjpeg" in out and "1" in out
+
+
+def test_finalise_video_turns_mkv_into_mp4_with_cover(tmp_path):
+    from app import media_convert as mc
+    mp4 = tmp_path / "src.mp4"
+    _make_video(mp4, seconds=10)
+    mkv = tmp_path / "episode.mkv"
+    import subprocess
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(mp4), "-c", "copy", str(mkv)], check=True)
+    out = mc.finalise_video(mkv)
+    assert out.suffix == ".mp4" and out.exists()
+    assert not mkv.exists()
+    assert mc.is_mp4(out)
+
+
+def test_thumbnail_respects_telegram_limits(tmp_path):
+    from app import media_convert as mc
+    clip = tmp_path / "clip.mp4"
+    _make_video(clip, seconds=30)
+    thumb = mc.thumbnail_from_video(clip)
+    assert thumb is not None
+    assert thumb.stat().st_size <= mc.THUMB_MAX_BYTES

@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from . import config, ytdlp_client
+from . import config, media_convert, ytdlp_client
 from .storage import JobStore, MemoryJobStore
 from .ytdlp_client import (
     CancelledError,
@@ -372,6 +372,23 @@ class JobManager:
                     sponsorblock=job.sponsorblock,
                 )
                 finished_path = path
+
+                if job.mode == "video" and config.OUTPUT_MP4:
+                    with self._lock:
+                        job.status = "processing"
+                        job.stage = "Converting to MP4"
+                        job.touch()
+                    try:
+                        path = await asyncio.to_thread(
+                            media_convert.finalise_video,
+                            path,
+                            config.MP4_REENCODE_MAX_MINUTES,
+                            config.EMBED_COVER,
+                        )
+                    except Exception as exc:  # noqa: BLE001 - keep the original file
+                        with self._lock:
+                            job.add_log("warning", f"MP4 conversion skipped: {exc}")
+                    finished_path = path
 
                 with self._lock:
                     if job.cancel_requested:

@@ -891,6 +891,18 @@ The site is not supported by this yt-dlp version, or the link is a landing page
 rather than a media page. Upgrade with `pip install -U yt-dlp`, or open an issue
 on [yt-dlp](https://github.com/yt-dlp/yt-dlp/issues).
 
+**Argon: "HTTP 403 Forbidden".**
+Argon blocks datacenter addresses such as a Render instance. The resolver now
+repeats the page and API calls through a live exit (`UVD_PROXY_FETCH_URL`), and
+the download itself goes out through the same exit, because the signed link can
+be tied to the address that asked for it. Without `UVD_PROXY_FETCH_URL` there is
+no exit to fall back to.
+
+**MP4 and cover picture.**
+Videos are remuxed to MP4 after the download (seconds, no quality loss) and a
+sharp 1280px frame, picked from several points so it is not a black frame, is
+embedded as the cover. Turn it off with `UVD_OUTPUT_MP4=0` / `UVD_EMBED_COVER=0`.
+
 **HTTP 403 / "unable to download webpage".**
 The site wants a logged-in session or an age gate. Set `COOKIES_FROM_BROWSER=chrome`
 and restart, or export cookies to a `cookies.txt` and point `COOKIES_FILE` at it.

@@ -937,6 +937,9 @@ def resolve_sources(url: str, quality_id: str) -> List[Dict[str, Any]]:
                     "referer": link["url"],
                     "expected_size": picked.get("size"),
                     "file_name": picked.get("label"),
+                    # Argon links can be tied to the address that asked for them,
+                    # so the download goes out through the same exit.
+                    "proxy": resolved.extra.get("proxy"),
                 }
             )
             continue
