@@ -62,7 +62,9 @@ DIRECT_EXTENSIONS = (
     "pdf",
 )
 
-_HUB_HANDLER_RE = re.compile(r"https://gamerxyt\.com/hubcloud\.php\?[^\"'\s<]+", re.I)
+# The handler domain rotates (gamerxyt.com was the last one), so any host that
+# serves "/hubcloud.php?..." is accepted; the known one is only preferred.
+_HUB_HANDLER_RE = re.compile(r"https://[a-z0-9.-]+/hubcloud\.php\?[^\"'\s<]+", re.I)
 _R2_URL_RE = re.compile(r"https://[a-z0-9.-]+\.r2\.cloudflarestorage\.com/[^\"'\s<]+", re.I)
 _PROXY_URL_RE = re.compile(r"https://gpdl\.[^\"'\s<]+", re.I)
 _ARGON_DATA_RE = re.compile(r"window\.juicyData\s*=\s*(\{.*?\})\s*;?\s*</script>", re.S)

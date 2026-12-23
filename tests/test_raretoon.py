@@ -207,3 +207,13 @@ def test_rotated_host_domains_are_still_recognised():
     assert h.classify("https://argon.newdomain.xyz/downlead/zz9")["id"] == "argon"
     assert h.classify("https://pixeldrain.net/u/abc")["id"] == "pixeldrain"
     assert h.classify("https://hubcloud.foo/other")["id"] == "external"
+
+
+def test_hubcloud_handler_on_a_new_domain_is_found():
+    from app.sources import raretoon_hosts as h
+
+    page = '<a href="https://newhandler.example/hubcloud.php?host=hubcloud&amp;id=abc&amp;token=t">go</a>'
+    match = h._HUB_HANDLER_RE.search(page)
+    assert match and match.group(0).startswith("https://newhandler.example/hubcloud.php?")
+    old = 'x https://gamerxyt.com/hubcloud.php?host=hubcloud&id=1 y'
+    assert h._HUB_HANDLER_RE.search(old)
